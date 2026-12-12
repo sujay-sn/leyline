@@ -47,6 +47,14 @@ All commands below run on the VM unless they say otherwise.
    ```
    n8n should be `healthy` within a minute or two, and `cloudflared` should log
    "Registered tunnel connection".
+
+   If the build fails with `429 Too Many Requests` from `docker.n8n.io` (it rate-limits
+   shared cloud IPs), pull the same official image from Docker Hub and tag it under the
+   name the Dockerfile uses, then run the `up` command again:
+   ```bash
+   sudo docker pull n8nio/n8n:1.80.3
+   sudo docker tag n8nio/n8n:1.80.3 docker.n8n.io/n8nio/n8n:1.80.3
+   ```
 5. **Open `https://n8n.sujaysn.dev`.** Sign in through Access, then create n8n's owner
    account.
 6. **Import both workflows** into n8n:
