@@ -47,6 +47,14 @@ All commands below run on the VM unless they say otherwise.
    ```
    n8n should be `healthy` within a minute or two, and `cloudflared` should log
    "Registered tunnel connection".
+
+   If the build fails with `429 Too Many Requests` from `docker.n8n.io` (it rate-limits
+   shared cloud IPs), pull the same official image from Docker Hub and tag it under the
+   name the Dockerfile uses, then run the `up` command again:
+   ```bash
+   sudo docker pull n8nio/n8n:1.80.3
+   sudo docker tag n8nio/n8n:1.80.3 docker.n8n.io/n8nio/n8n:1.80.3
+   ```
 5. **Open `https://n8n.sujaysn.dev`.** Sign in through Access, then create n8n's owner
    account.
 6. **Import both workflows** into n8n:
@@ -82,6 +90,13 @@ sudo docker compose -f meta-n8n/docker-compose.vm.yml up -d --build
 
 The image bakes in the workflow files, but n8n keeps the workflows it imported in its
 database. When a workflow file changes, import it again (step 6) and check it in the editor.
+
+## Restarting the VM
+
+Use `sudo reboot` on the VM. Avoid `gcloud compute instances reset`, which cuts the power:
+anything written in the last few seconds can be lost, and a reset just after the bootstrap
+left an empty clone and empty env files once. If that happens, remove `/opt/leyline/repo`
+and `/opt/leyline/env` and run the bootstrap again.
 
 ## Logs and health
 

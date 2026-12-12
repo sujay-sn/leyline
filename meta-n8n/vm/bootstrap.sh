@@ -84,6 +84,10 @@ for name in n8n tunnel; do
   fi
 done
 
+# Flush everything to disk, so a hard reset of the VM right after this can't leave
+# a half-written clone or empty env files behind.
+sync
+
 say "Done"
 free -m
 docker compose version
