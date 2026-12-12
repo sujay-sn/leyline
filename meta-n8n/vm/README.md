@@ -83,6 +83,13 @@ sudo docker compose -f meta-n8n/docker-compose.vm.yml up -d --build
 The image bakes in the workflow files, but n8n keeps the workflows it imported in its
 database. When a workflow file changes, import it again (step 6) and check it in the editor.
 
+## Restarting the VM
+
+Use `sudo reboot` on the VM. Avoid `gcloud compute instances reset`, which cuts the power:
+anything written in the last few seconds can be lost, and a reset just after the bootstrap
+left an empty clone and empty env files once. If that happens, remove `/opt/leyline/repo`
+and `/opt/leyline/env` and run the bootstrap again.
+
 ## Logs and health
 
 ```bash
