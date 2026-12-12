@@ -18,6 +18,7 @@ import {
   setAccessKeySource,
   teamOrigin,
 } from "../worker/access.ts";
+import { setCalculatorFetch } from "../worker/calculator.ts";
 import { DEMO_SNAPSHOT } from "../worker/demo.ts";
 import worker from "../worker/index.ts";
 
@@ -27,6 +28,7 @@ const HOST = "https://genshin.projects.sujaysn.dev";
 const PC = "pc-client.access";
 const N8N = "n8n-client.access";
 const EXTENSION = "extension-client.access";
+const PLANNER = "planner-client.access";
 const INGEST_TOKEN = "test-local-ingest-token";
 const SYNC_TOKEN = "test-guides-sync-token";
 
@@ -40,10 +42,13 @@ beforeAll(async () => {
   const jwk: JWK = { ...(await exportJWK(signing.publicKey)), kid: "test-key", alg: "RS256", use: "sig" };
   const keys = createLocalJWKSet({ keys: [jwk] });
   setAccessKeySource(() => keys);
+  // The calculator relay never reaches HoYoLAB from a test.
+  setCalculatorFetch(async () => Response.json({ retcode: 0, message: "OK", data: {} }));
 });
 
 afterAll(() => {
   setAccessKeySource(null);
+  setCalculatorFetch(null);
 });
 
 function accessEnv(overrides: Record<string, string | undefined> = {}) {
@@ -52,7 +57,12 @@ function accessEnv(overrides: Record<string, string | undefined> = {}) {
     ACCESS_DISABLED: undefined,
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD: AUD,
-    ACCESS_SERVICE_TOKENS: JSON.stringify({ [PC]: ["pc"], [N8N]: ["n8n"], [EXTENSION]: ["extension"] }),
+    ACCESS_SERVICE_TOKENS: JSON.stringify({
+      [PC]: ["pc"],
+      [N8N]: ["n8n"],
+      [EXTENSION]: ["extension"],
+      [PLANNER]: ["planner"],
+    }),
     ...overrides,
   };
 }
@@ -169,6 +179,30 @@ describe("Access JWT check", () => {
     );
   });
 
+  it("lets the planner reach the calculator relay and nothing else", async () => {
+    const planner = await service(PLANNER);
+    const item = { avatar_id: 10000002, avatar_level_current: 1, avatar_level_target: 20 };
+    const compute = { method: "POST", bearer: INGEST_TOKEN, body: item };
+    expect((await call("/api/calculator/compute", { ...compute, jwt: planner })).status).toBe(200);
+    expect(
+      (await call("/api/calculator/batch-compute", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: { items: [item] } }))
+        .status,
+    ).toBe(200);
+    expect(
+      (await call("/api/calculator/avatar-skills?avatar_id=10000002", { jwt: planner, bearer: INGEST_TOKEN })).status,
+    ).toBe(200);
+    // The PC can price targets the same way.
+    expect((await call("/api/calculator/compute", { ...compute, jwt: await service(PC) })).status).toBe(200);
+
+    expect((await call("/api/ingest", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status).toBe(403);
+    expect((await call("/api/settings", { jwt: planner })).status).toBe(403);
+    expect((await call("/api/dashboard", { jwt: planner })).status).toBe(403);
+    // Neither a browser login nor the other machines can use the relay.
+    expect((await call("/api/calculator/compute", { ...compute, jwt: await login() })).status).toBe(403);
+    expect((await call("/api/calculator/compute", { ...compute, jwt: await service(N8N) })).status).toBe(403);
+    expect((await call("/api/calculator/compute", { ...compute, jwt: await service(EXTENSION) })).status).toBe(403);
+  });
+
   it("refuses a service token that isn't pinned", async () => {
     expect((await call("/api/settings", { jwt: await service("unknown.access") })).status).toBe(403);
     const unpinned = accessEnv({ ACCESS_SERVICE_TOKENS: undefined });
@@ -237,9 +271,12 @@ describe("Access helpers", () => {
   });
 
   it("reads the service-token pins, keeping only machine groups", () => {
-    const pins = parseServiceTokenPins(JSON.stringify({ a: ["pc", "app", "nope"], b: ["app"], " ": ["pc"], c: "pc" }));
-    expect([...pins.keys()]).toEqual(["a"]);
+    const pins = parseServiceTokenPins(
+      JSON.stringify({ a: ["pc", "app", "nope"], b: ["app"], " ": ["pc"], c: "pc", d: ["planner"] }),
+    );
+    expect([...pins.keys()]).toEqual(["a", "d"]);
     expect([...(pins.get("a") ?? [])]).toEqual(["pc"]);
+    expect([...(pins.get("d") ?? [])]).toEqual(["planner"]);
     expect(parseServiceTokenPins("{not json").size).toBe(0);
     expect(parseServiceTokenPins("[]").size).toBe(0);
     expect(parseServiceTokenPins(undefined).size).toBe(0);

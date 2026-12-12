@@ -1873,6 +1873,7 @@ describe("Worker API, D1 & R2 integration", () => {
       "/api/guides/state": {},
       "/api/guides/videos": { headers: authHeaders("test-guides-sync-token") },
       "/api/guides/matches": {},
+      "/api/calculator/avatar-skills": { query: "?avatar_id=10000002", headers: authHeaders() },
     };
 
     async function seedLiveData(): Promise<string[]> {

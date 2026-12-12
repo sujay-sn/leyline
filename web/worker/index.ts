@@ -50,6 +50,14 @@ import {
   type SnapshotRow,
 } from "./db.ts";
 import { requireAccess } from "./access.ts";
+import {
+  CalculatorUpstreamError,
+  callCalculator,
+  MAX_CALCULATOR_BODY_BYTES,
+  validateAvatarSkillsQuery,
+  validateBatchComputeRequest,
+  validateComputeRequest,
+} from "./calculator.ts";
 import { DEMO_SNAPSHOT, isDemoHostname } from "./demo.ts";
 import {
   buildGuidesR2Key,
@@ -732,6 +740,43 @@ app.put("/api/guides/playlists/:playlistId", async (c) => {
     return c.json({ error: "No such playlist" }, 404);
   }
   return c.json({ playlist_id: id, tracked }, 200);
+});
+
+// For the planner: HoYoLAB's public calculator, which refuses Google Cloud but
+// answers Cloudflare. Costs only, never an account's inventory.
+async function relayCalculator(
+  c: Context<{ Bindings: WorkerEnv }>,
+  path: Parameters<typeof callCalculator>[0],
+  init: Parameters<typeof callCalculator>[1],
+): Promise<Response> {
+  const started = Date.now();
+  try {
+    const answer = await callCalculator(path, init);
+    logJson("info", "calculator_relay", { path, retcode: answer.retcode, ms: Date.now() - started });
+    return c.json(answer, 200);
+  } catch (err) {
+    if (!(err instanceof CalculatorUpstreamError)) throw err;
+    logJson("error", "calculator_relay_failed", { path, error: err.message, ms: Date.now() - started });
+    return c.json({ error: err.message }, 502);
+  }
+}
+
+app.post("/api/calculator/compute", requireBearerAuth, async (c) => {
+  const body = validateComputeRequest(await readBoundedJsonBody(c.req.raw, MAX_CALCULATOR_BODY_BYTES));
+  return relayCalculator(c, "v2/compute", { body });
+});
+
+app.post("/api/calculator/batch-compute", requireBearerAuth, async (c) => {
+  const body = validateBatchComputeRequest(await readBoundedJsonBody(c.req.raw, MAX_CALCULATOR_BODY_BYTES));
+  return relayCalculator(c, "v3/batch_compute", { body });
+});
+
+app.get("/api/calculator/avatar-skills", requireBearerAuth, async (c) => {
+  if (isDemoHost(c)) {
+    return c.json({ error: "Not available on the demo" }, 404);
+  }
+  const query = validateAvatarSkillsQuery(new URL(c.req.url).searchParams);
+  return relayCalculator(c, "v1/avatarSkill/list", { query });
 });
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

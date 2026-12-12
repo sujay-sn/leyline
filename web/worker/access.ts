@@ -12,9 +12,15 @@ import { isDemoHostname } from "./demo.ts";
  */
 
 /** Who may call a route: the browser app, or one of the machine clients. */
-export type RouteGroup = "app" | "pc" | "n8n" | "extension";
+export type RouteGroup = "app" | "pc" | "n8n" | "extension" | "planner";
 
-const MACHINE_GROUPS: readonly RouteGroup[] = ["pc", "n8n", "extension"];
+const MACHINE_GROUPS: readonly RouteGroup[] = ["pc", "n8n", "extension", "planner"];
+
+const CALCULATOR_ROUTES = [
+  "POST /api/calculator/compute",
+  "POST /api/calculator/batch-compute",
+  "GET /api/calculator/avatar-skills",
+] as const;
 
 /**
  * Every /api route, by who may call it. A Worker test fails if a route exists
@@ -39,7 +45,8 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "PUT /api/guides/progress/:videoId",
     "PUT /api/guides/playlists/:playlistId",
   ],
-  // gplanner on the PC: pushes the plan, reads settings, ticks, meta and guides.
+  // gplanner on the PC: pushes the plan, reads settings, ticks, meta and guides,
+  // and can price targets through the calculator relay like the planner.
   pc: [
     "GET /api/health",
     "POST /api/ingest",
@@ -48,6 +55,7 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/ticks",
     "GET /api/meta.json",
     "GET /api/guides/matches",
+    ...CALCULATOR_ROUTES,
   ],
   // n8n: uploads meta.json and guides.json, and reads videos for guide matching.
   n8n: [
@@ -61,6 +69,8 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
   ],
   // The Leyline extension: guide syncs only.
   extension: ["GET /api/health", "POST /api/guides/sync"],
+  // The cookie-free planner on the VM.
+  planner: ["GET /api/health", ...CALCULATOR_ROUTES],
 };
 
 function matchesPattern(pattern: string, method: string, path: string): boolean {
