@@ -161,6 +161,22 @@ def _write_cache(folder: Path, body: Mapping[str, Any]) -> None:
         raise
 
 
+async def _read_capped(response: aiohttp.ClientResponse, label: str) -> bytes:
+    """The whole body, or an error once it passes _MAX_BODY_BYTES.
+
+    ``content.read(n)`` returns at most n bytes but may return fewer, often just the
+    first network chunk, so a body of more than a few KB has to be read in a loop.
+    """
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in response.content.iter_chunked(64 * 1024):
+        total += len(chunk)
+        if total > _MAX_BODY_BYTES:
+            raise WebIngestError(f"{label}: the answer is too large.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
 async def _get_json(
     url: str,
     *,
@@ -187,9 +203,7 @@ async def _get_json(
                     if is_access_refusal(response.status):
                         raise WebIngestError(f"{label}: {ACCESS_REFUSED} (HTTP {response.status})")
                     if response.status == 200:
-                        raw = await response.content.read(_MAX_BODY_BYTES + 1)
-                        if len(raw) > _MAX_BODY_BYTES:
-                            raise WebIngestError(f"{label}: the answer is too large.")
+                        raw = await _read_capped(response, label)
                         try:
                             return json.loads(raw.decode("utf-8", errors="replace"))
                         except ValueError:

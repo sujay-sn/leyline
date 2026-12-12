@@ -94,6 +94,32 @@ def test_reads_guides_with_the_meta_token_and_access_headers(tmp_path: Path) -> 
     assert "read-secret" not in saved and "pc-secret-value" not in saved
 
 
+def test_reads_a_file_bigger_than_one_network_chunk(tmp_path: Path) -> None:
+    # A real guides.json is tens of KB, so it arrives in several chunks.
+    big = json.loads(json.dumps(GOOD))
+    template = big["videos"][0]
+    big["videos"] = [
+        {**template, "video_id": f"v{i:010d}", "title": f"Fixture quest {i} " + "x" * 200}
+        for i in range(400)
+    ]
+    big["stats"] = {**big["stats"], "videos": 400}
+    body = json.dumps(big).encode()
+    assert len(body) > 128 * 1024
+
+    async def handler(request: aiohttp.web.Request) -> aiohttp.web.StreamResponse:
+        response = aiohttp.web.StreamResponse(headers={"Content-Type": "application/json"})
+        await response.prepare(request)
+        for start in range(0, len(body), 16 * 1024):
+            await response.write(body[start : start + 16 * 1024])
+            await asyncio.sleep(0)
+        await response.write_eof()
+        return response
+
+    data, warning = against(handler, lambda s: fetch_guides(s, tmp_path, sleep=no_sleep))
+    assert warning is None
+    assert data is not None and len(data.videos) == 400
+
+
 def test_falls_back_to_the_saved_copy_then_to_nothing(tmp_path: Path) -> None:
     data, warning = against(failing(503), lambda s: fetch_guides(s, tmp_path, sleep=no_sleep))
     assert data is None
