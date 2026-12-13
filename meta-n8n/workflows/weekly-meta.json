@@ -51,7 +51,7 @@
     {
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "const now = new Date();\nconst isoNow = now.toISOString();\nconst gameVersion = ($env.META_GAME_VERSION || '7.2').trim();\nconst outputPath = ($env.META_OUTPUT_PATH || '/data/meta/meta.json').trim();\nconst publishMode = ($env.META_PUBLISH_MODE || 'local').trim().toLowerCase();\nconst llmBaseUrl = ($env.META_LLM_BASE_URL || 'https://api.openai.com/v1').trim();\nconst llmModel = ($env.META_LLM_MODEL || 'gpt-4o-mini').trim();\nconst llmTeamsModel = ($env.META_LLM_TEAMS_MODEL || '').trim() || llmModel;\nconst llmBuildsModel = ($env.META_LLM_BUILDS_MODEL || '').trim() || llmModel;\n\nconst rawMaxTokens = ($env.META_LLM_MAX_TOKENS || '').trim();\nconst parsedMaxTokens = rawMaxTokens ? Number.parseInt(rawMaxTokens, 10) : Number.NaN;\nconst llmMaxTokens = Number.isFinite(parsedMaxTokens) && parsedMaxTokens >= 4096\n  ? parsedMaxTokens\n  : null;\n\nconst rawBatchSize = Number.parseInt(($env.META_CHAR_BATCH_SIZE || '20').trim(), 10);\nconst charBatchSize = Number.isFinite(rawBatchSize)\n  ? Math.min(Math.max(rawBatchSize, 5), 50)\n  : 20;\n\n// Compute ISO week tag for snapshot version (e.g. 7.2-2026w50)\nconst d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));\nconst dayNum = d.getUTCDay() || 7;\nd.setUTCDate(d.getUTCDate() + 4 - dayNum);\nconst yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));\nconst weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);\nconst defaultVersion = `${gameVersion}-${d.getUTCFullYear()}w${String(weekNo).padStart(2, '0')}`;\n\n// 11 Web Meta / Build Sources\nconst abyssUrl = ($env.META_ABYSS_SOURCE_URL || 'https://www.prydwen.gg/genshin-impact/tier-list').trim();\nconst theaterUrl = ($env.META_THEATER_SOURCE_URL || 'https://genshin.gg/teams/').trim();\n// KQM has no quick-guide index: its home page links every guide, so it's read first and\n// only the guides listed here are fetched (slugs as in keqingmains.com/q/<slug>-quickguide/).\nconst kqmUrl = ($env.META_KQM_SOURCE_URL || 'https://keqingmains.com/').trim();\nconst kqmGuides = ($env.META_KQM_GUIDES || 'arlecchino,neuvillette,skirk,raiden,mavuika,hu-tao,flins,zibai,sandrone,varesa,alhaitham,nahida,xiao,kinich,mizuki,varka,lohen,nefer,wanderer')\n  .split(',')\n  .map((s) => s.trim().toLowerCase())\n  .filter(Boolean);\nconst rawGuideChars = Number.parseInt(($env.META_KQM_GUIDE_CHARS || '12000').trim(), 10);\nconst kqmGuideChars = Number.isFinite(rawGuideChars)\n  ? Math.min(Math.max(rawGuideChars, 2000), 40000)\n  : 12000;\nconst helperUrl = ($env.META_HELPER_SOURCE_URL || 'https://genshin-builds.com/en/teams').trim();\nconst game8TeamsUrl = ($env.META_GAME8_TEAMS_SOURCE_URL || 'https://game8.co/games/Genshin-Impact/archives/301819').trim();\nconst prydwenCharsUrl = ($env.META_PRYDWEN_CHARS_SOURCE_URL || 'https://www.prydwen.gg/genshin-impact/characters').trim();\nconst astravoyTeamsUrl = ($env.META_ASTRAVOY_TEAMS_SOURCE_URL || 'https://astravoy.net/genshin/team-rankings').trim();\nconst astravoyMetaUrl = ($env.META_ASTRAVOY_META_SOURCE_URL || 'https://astravoy.net/genshin/endgame-meta').trim();\nconst azaAbyssUrl = ($env.META_AZA_ABYSS_SOURCE_URL || 'https://genshin.aza.gg/spiral-abyss').trim();\nconst game8TierUrl = ($env.META_GAME8_TIER_SOURCE_URL || 'https://game8.co/games/Genshin-Impact/archives/297465').trim();\nconst genshinGgBuildsUrl = ($env.META_GENSHINGG_BUILDS_SOURCE_URL || 'https://genshin.gg/builds/').trim();\n\n// 3 Project Amber Canonical JSON Feeds\nconst ambrAvatarUrl = ($env.META_AMBR_AVATAR_URL || 'https://gi.yatta.moe/api/v2/en/avatar').trim();\nconst ambrWeaponUrl = ($env.META_AMBR_WEAPON_URL || 'https://gi.yatta.moe/api/v2/en/weapon').trim();\nconst ambrReliquaryUrl = ($env.META_AMBR_RELIQUARY_URL || 'https://gi.yatta.moe/api/v2/en/reliquary').trim();\n\nreturn [{\n  json: {\n    runAt: isoNow,\n    gameVersion,\n    defaultVersion,\n    outputPath,\n    publishMode,\n    llmBaseUrl,\n    llmModel,\n    llmTeamsModel,\n    llmBuildsModel,\n    llmMaxTokens,\n    charBatchSize,\n    abyssUrl,\n    theaterUrl,\n    kqmUrl,\n    kqmGuides,\n    kqmGuideChars,\n    helperUrl,\n    game8TeamsUrl,\n    prydwenCharsUrl,\n    astravoyTeamsUrl,\n    astravoyMetaUrl,\n    azaAbyssUrl,\n    game8TierUrl,\n    genshinGgBuildsUrl,\n    ambrAvatarUrl,\n    ambrWeaponUrl,\n    ambrReliquaryUrl\n  }\n}];\n"
+        "jsCode": "const now = new Date();\nconst isoNow = now.toISOString();\nconst gameVersion = ($env.META_GAME_VERSION || '7.2').trim();\nconst outputPath = ($env.META_OUTPUT_PATH || '/data/meta/meta.json').trim();\nconst publishMode = ($env.META_PUBLISH_MODE || 'local').trim().toLowerCase();\nconst llmBaseUrl = ($env.META_LLM_BASE_URL || 'https://api.openai.com/v1').trim();\nconst llmModel = ($env.META_LLM_MODEL || 'gpt-4o-mini').trim();\nconst llmTeamsModel = ($env.META_LLM_TEAMS_MODEL || '').trim() || llmModel;\nconst llmBuildsModel = ($env.META_LLM_BUILDS_MODEL || '').trim() || llmModel;\n\nconst rawMaxTokens = ($env.META_LLM_MAX_TOKENS || '').trim();\nconst parsedMaxTokens = rawMaxTokens ? Number.parseInt(rawMaxTokens, 10) : Number.NaN;\nconst llmMaxTokens = Number.isFinite(parsedMaxTokens) && parsedMaxTokens >= 4096\n  ? parsedMaxTokens\n  : null;\n\nconst rawBatchSize = Number.parseInt(($env.META_CHAR_BATCH_SIZE || '20').trim(), 10);\nconst charBatchSize = Number.isFinite(rawBatchSize)\n  ? Math.min(Math.max(rawBatchSize, 5), 50)\n  : 20;\n\n// Compute ISO week tag for snapshot version (e.g. 7.2-2026w50)\nconst d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));\nconst dayNum = d.getUTCDay() || 7;\nd.setUTCDate(d.getUTCDate() + 4 - dayNum);\nconst yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));\nconst weekNo = Math.ceil((((d - yearStart) / 86400000) + 1) / 7);\nconst defaultVersion = `${gameVersion}-${d.getUTCFullYear()}w${String(weekNo).padStart(2, '0')}`;\n\n// 11 Web Meta / Build Sources\nconst abyssUrl = ($env.META_ABYSS_SOURCE_URL || 'https://www.prydwen.gg/genshin-impact/tier-list').trim();\nconst theaterUrl = ($env.META_THEATER_SOURCE_URL || 'https://genshin.gg/teams/').trim();\n// KQM has no quick-guide index: its home page links every guide, so it's read first and\n// only the guides listed here are fetched (slugs as in keqingmains.com/q/<slug>-quickguide/).\nconst kqmUrl = ($env.META_KQM_SOURCE_URL || 'https://keqingmains.com/').trim();\nconst kqmGuides = ($env.META_KQM_GUIDES || 'arlecchino,neuvillette,skirk,raiden,mavuika,hu-tao,flins,zibai,sandrone,varesa,alhaitham,nahida,xiao,kinich,mizuki,varka,lohen,nefer,wanderer')\n  .split(',')\n  .map((s) => s.trim().toLowerCase())\n  .filter(Boolean);\nconst rawGuideChars = Number.parseInt(($env.META_KQM_GUIDE_CHARS || '12000').trim(), 10);\nconst kqmGuideChars = Number.isFinite(rawGuideChars)\n  ? Math.min(Math.max(rawGuideChars, 2000), 40000)\n  : 12000;\nconst helperUrl = ($env.META_HELPER_SOURCE_URL || 'https://genshin-builds.com/en/teams').trim();\nconst game8TeamsUrl = ($env.META_GAME8_TEAMS_SOURCE_URL || 'https://game8.co/games/Genshin-Impact/archives/301819').trim();\nconst prydwenCharsUrl = ($env.META_PRYDWEN_CHARS_SOURCE_URL || 'https://www.prydwen.gg/genshin-impact/characters').trim();\nconst astravoyTeamsUrl = ($env.META_ASTRAVOY_TEAMS_SOURCE_URL || 'https://astravoy.net/genshin/team-rankings').trim();\nconst astravoyMetaUrl = ($env.META_ASTRAVOY_META_SOURCE_URL || 'https://astravoy.net/genshin/endgame-meta').trim();\nconst azaAbyssUrl = ($env.META_AZA_ABYSS_SOURCE_URL || 'https://genshin.aza.gg/spiral-abyss').trim();\nconst game8TierUrl = ($env.META_GAME8_TIER_SOURCE_URL || 'https://game8.co/games/Genshin-Impact/archives/297465').trim();\nconst genshinGgBuildsUrl = ($env.META_GENSHINGG_BUILDS_SOURCE_URL || 'https://genshin.gg/builds/').trim();\n// Game8 challenges Google Cloud addresses, so on the VM its pages come through the app's\n// source relay (GET /api/sources/<name>). Unset, as on the PC, Game8 is fetched directly.\nconst sourceRelayUrl = ($env.META_SOURCE_RELAY_URL || '').trim().replace(/\\/+$/, '');\nconst game8TeamsFetchUrl = sourceRelayUrl ? `${sourceRelayUrl}/game8-teams` : game8TeamsUrl;\nconst game8TierFetchUrl = sourceRelayUrl ? `${sourceRelayUrl}/game8-tier` : game8TierUrl;\n\n// 3 Project Amber Canonical JSON Feeds\nconst ambrAvatarUrl = ($env.META_AMBR_AVATAR_URL || 'https://gi.yatta.moe/api/v2/en/avatar').trim();\nconst ambrWeaponUrl = ($env.META_AMBR_WEAPON_URL || 'https://gi.yatta.moe/api/v2/en/weapon').trim();\nconst ambrReliquaryUrl = ($env.META_AMBR_RELIQUARY_URL || 'https://gi.yatta.moe/api/v2/en/reliquary').trim();\n\nreturn [{\n  json: {\n    runAt: isoNow,\n    gameVersion,\n    defaultVersion,\n    outputPath,\n    publishMode,\n    llmBaseUrl,\n    llmModel,\n    llmTeamsModel,\n    llmBuildsModel,\n    llmMaxTokens,\n    charBatchSize,\n    abyssUrl,\n    theaterUrl,\n    kqmUrl,\n    kqmGuides,\n    kqmGuideChars,\n    helperUrl,\n    game8TeamsUrl,\n    prydwenCharsUrl,\n    astravoyTeamsUrl,\n    astravoyMetaUrl,\n    azaAbyssUrl,\n    game8TierUrl,\n    genshinGgBuildsUrl,\n    sourceRelayUrl,\n    game8TeamsFetchUrl,\n    game8TierFetchUrl,\n    ambrAvatarUrl,\n    ambrWeaponUrl,\n    ambrReliquaryUrl\n  }\n}];\n"
       },
       "id": "a1000001-0000-4000-8000-000000000003",
       "name": "Config / Context",
@@ -135,13 +135,25 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "={{ $json.game8TeamsUrl }}",
+        "url": "={{ $json.game8TeamsFetchUrl }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
               "name": "User-Agent",
               "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.sourceRelayUrl ? 'Bearer ' + $env.META_R2_UPLOAD_TOKEN : '' }}"
+            },
+            {
+              "name": "CF-Access-Client-Id",
+              "value": "={{ $json.sourceRelayUrl ? ($env.CF_ACCESS_CLIENT_ID || '') : '' }}"
+            },
+            {
+              "name": "CF-Access-Client-Secret",
+              "value": "={{ $json.sourceRelayUrl ? ($env.CF_ACCESS_CLIENT_SECRET || '') : '' }}"
             }
           ]
         },
@@ -151,7 +163,12 @@
               "responseFormat": "text"
             }
           },
-          "timeout": 30000
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": "={{ !$json.sourceRelayUrl }}"
+            }
+          }
         }
       },
       "id": "a1000001-0000-4000-8000-000000000018",
@@ -386,13 +403,25 @@
     {
       "parameters": {
         "method": "GET",
-        "url": "={{ $json.game8TierUrl }}",
+        "url": "={{ $json.game8TierFetchUrl }}",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
             {
               "name": "User-Agent",
               "value": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            },
+            {
+              "name": "Authorization",
+              "value": "={{ $json.sourceRelayUrl ? 'Bearer ' + $env.META_R2_UPLOAD_TOKEN : '' }}"
+            },
+            {
+              "name": "CF-Access-Client-Id",
+              "value": "={{ $json.sourceRelayUrl ? ($env.CF_ACCESS_CLIENT_ID || '') : '' }}"
+            },
+            {
+              "name": "CF-Access-Client-Secret",
+              "value": "={{ $json.sourceRelayUrl ? ($env.CF_ACCESS_CLIENT_SECRET || '') : '' }}"
             }
           ]
         },
@@ -402,7 +431,12 @@
               "responseFormat": "text"
             }
           },
-          "timeout": 30000
+          "timeout": 30000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": "={{ !$json.sourceRelayUrl }}"
+            }
+          }
         }
       },
       "id": "a1000001-0000-4000-8000-000000000025",

@@ -68,6 +68,7 @@ import {
   validateBatchComputeRequest,
   validateComputeRequest,
 } from "./calculator.ts";
+import { fetchRelayedSource, RELAYED_SOURCES, SourceUpstreamError } from "./sources.ts";
 import { DEMO_SNAPSHOT, isDemoHostname } from "./demo.ts";
 import {
   answerRefresh,
@@ -902,6 +903,28 @@ app.get("/api/calculator/avatar-skills", requireBearerAuth, async (c) => {
   }
   const query = validateAvatarSkillsQuery(new URL(c.req.url).searchParams);
   return relayCalculator(c, "v1/avatarSkill/list", { query });
+});
+
+// For the weekly meta on the VM: the few source pages that refuse Google Cloud but
+// serve Cloudflare. A name from a fixed list, never a URL.
+app.get("/api/sources/:name", requireMetaUploadAuth, async (c) => {
+  const name = c.req.param("name");
+  if (isDemoHost(c) || !Object.hasOwn(RELAYED_SOURCES, name)) {
+    return c.json({ error: "Not found" }, 404);
+  }
+  const started = Date.now();
+  try {
+    const { html } = await fetchRelayedSource(name);
+    logJson("info", "source_relay", { name, chars: html.length, ms: Date.now() - started });
+    return new Response(html, {
+      status: 200,
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+    });
+  } catch (err) {
+    if (!(err instanceof SourceUpstreamError)) throw err;
+    logJson("error", "source_relay_failed", { name, error: err.message, ms: Date.now() - started });
+    return c.json({ error: err.message }, 502);
+  }
 });
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
