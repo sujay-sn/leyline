@@ -15,6 +15,7 @@ import { computeResinTracker, computeServerResetCountdown } from "../lib/time.ts
 import { Img, elementVar } from "../components/Art.tsx";
 import { Icon } from "../components/Icon.tsx";
 import { LiquidGlass } from "../components/LiquidGlass.tsx";
+import { PlanBar } from "../components/PlanBar.tsx";
 import { usePlanner, useNow } from "./PlannerData.tsx";
 
 /* ---------- scene: which character's world sits behind the page ---------- */
@@ -193,6 +194,7 @@ export function Shell({ children }: { children?: ReactNode }) {
       ) : null}
       <main className="page">
         <SignedOutBanner />
+        <PlanBar />
         {children ?? <Outlet />}
       </main>
       <TabBar />

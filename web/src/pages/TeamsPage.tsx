@@ -353,7 +353,7 @@ export function TeamsPage() {
         <p className="muted">
           {active.length > 0
             ? `Your ${active.length === 1 ? "active team" : `${active.length} active teams`} for this cycle, chosen from ${fieldable} meta ${fieldable === 1 ? "team" : "teams"} you can field.`
-            : "No team is active yet. The next gplanner run picks them."}
+            : "No team is active yet. The next plan picks them."}
         </p>
         {teams.some((t) => typeof t.account_potential === "number") ? (
           <p className="muted potential-note">

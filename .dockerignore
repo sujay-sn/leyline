@@ -1,0 +1,9 @@
+# The planner image (deploy/planner/Dockerfile) builds from the repo root. Only
+# what it runs goes in: never .env, caches, logs, captures or the web app.
+*
+!pyproject.toml
+!README.md
+!src/
+!data/
+!deploy/planner/Dockerfile
+**/__pycache__

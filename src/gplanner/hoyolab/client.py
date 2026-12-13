@@ -24,6 +24,9 @@ Methods used, checked against genshin.py 1.7.32 (the pinned version):
   calculator's ``v2/compute``, one request. ``with_current_talents`` isn't used
   because it picks talents by position without skipping passives, and reads
   current levels from the response instead of the request.
+* ``Client.request_calculator("batch_compute", api_version=3, data=...)``: the
+  calculator's ``v3/batch_compute``. With ``uid`` and ``region`` it also says
+  what the account lacks, which is how inventory is read.
 
 Calls that would change account settings are avoided on purpose:
 ``get_genshin_notes`` always gets ``autoauth=False``, and
@@ -341,33 +344,12 @@ class HoyolabClient:
         items: list[dict[str, Any]] = []
         talent_groups: dict[int, dict[int, str]] = {}
         for req in active:
-            item: dict[str, Any] = {
-                "avatar_id": req.hoyo_id,
-                "avatar_level_current": req.level_current,
-                "avatar_level_target": req.level_target,
-            }
-            if req.hoyo_id in TRAVELER_IDS and req.element:
-                element_id = _ELEMENT_IDS.get(req.element)
-                if element_id:
-                    item["element_attr_id"] = element_id
+            groups: dict[str, int] = {}
             if req.talents:
                 slots = _talent_slots(await self._calculator_details(req.hoyo_id))
-                talent_groups[req.hoyo_id] = {t.group_id: slot for slot, t in slots.items()}
-                item["skill_list"] = [
-                    {
-                        "id": slots[step.slot].group_id,
-                        "level_current": step.current,
-                        "level_target": step.target,
-                    }
-                    for step in req.talents
-                ]
-            if req.has_weapon:
-                item["weapon"] = {
-                    "id": req.weapon_id,
-                    "level_current": req.weapon_level_current,
-                    "level_target": req.weapon_level_target,
-                }
-            items.append(item)
+                groups = {slot: t.group_id for slot, t in slots.items()}
+                talent_groups[req.hoyo_id] = {group: slot for slot, group in groups.items()}
+            items.append(batch_item(req, groups))
 
         region = genshin.utility.recognize_genshin_server(self.uid)
         raw = await self._call(
@@ -475,6 +457,53 @@ def _seconds_left(remaining: datetime.timedelta | None) -> int | None:
     if remaining is None:
         return None
     return max(int(remaining.total_seconds()), 0)
+
+
+def batch_item(request: CostRequest, groups: Mapping[str, int]) -> dict[str, Any]:
+    """One character's entry for ``v3/batch_compute``.
+
+    ``groups`` maps talent slots to the calculator's group IDs; talents without
+    one are left out.
+    """
+    item: dict[str, Any] = {
+        "avatar_id": request.hoyo_id,
+        "avatar_level_current": request.level_current,
+        "avatar_level_target": request.level_target,
+    }
+    if request.hoyo_id in TRAVELER_IDS and request.element:
+        element_id = _ELEMENT_IDS.get(request.element)
+        if element_id:
+            item["element_attr_id"] = element_id
+    skills = [
+        {"id": groups[step.slot], "level_current": step.current, "level_target": step.target}
+        for step in request.talents
+        if step.slot in groups
+    ]
+    if skills:
+        item["skill_list"] = skills
+    if request.has_weapon:
+        item["weapon"] = {
+            "id": request.weapon_id,
+            "level_current": request.weapon_level_current,
+            "level_target": request.weapon_level_target,
+        }
+    return item
+
+
+def talent_groups_from_skill_list(rows: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """Normal attack, skill and burst group IDs from ``avatarSkill/list``.
+
+    The planner reads this list through the app's calculator relay. Talents you
+    can level have ``max_level`` 10. Passives and extras such as an alternate
+    sprint have 1, so they're dropped first (DESIGN.md, calculator relay).
+    """
+    levelable = [row for row in rows if int(row.get("max_level") or 0) > 1]
+    picked = _talents_from_levels(levelable)
+    if picked is None:
+        raise HoyolabError(
+            f"Calculator talent list: expected 3 or 4 talents you can level, got {len(levelable)}"
+        )
+    return {slot: int(row["group_id"]) for slot, row in zip(TALENT_SLOTS, picked, strict=True)}
 
 
 def _talent_slots(

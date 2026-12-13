@@ -7,9 +7,14 @@
 # Run from the repo root on the VM (meta-n8n/vm/README.md has the whole runbook):
 #   docker compose -f meta-n8n/docker-compose.vm.yml up -d --build
 #
-# Secrets and settings come from two files outside the repo, mode 600:
-#   /opt/leyline/env/n8n.env     n8n and both workflows (meta-n8n/vm/n8n.env.example)
-#   /opt/leyline/env/tunnel.env  just TUNNEL_TOKEN, so cloudflared sees nothing else
+# The planner (gplanner plan --serve) is in the `planner` profile, so it starts only
+# once its env file exists:
+#   docker compose -f meta-n8n/docker-compose.vm.yml --profile planner up -d --build
+#
+# Secrets and settings come from files outside the repo, mode 600:
+#   /opt/leyline/env/n8n.env      n8n and both workflows (meta-n8n/vm/n8n.env.example)
+#   /opt/leyline/env/tunnel.env   just TUNNEL_TOKEN, so cloudflared sees nothing else
+#   /opt/leyline/env/planner.env  the app's URL and tokens, no cookies (vm/planner.env.example)
 # Values in `environment:` below win over the env file, so only fixed settings live
 # there.
 
@@ -79,6 +84,30 @@ services:
         max-size: 10m
         max-file: "3"
 
+  planner:
+    profiles: [planner]
+    build:
+      context: ..
+      dockerfile: deploy/planner/Dockerfile
+    image: leyline-planner:local
+    restart: unless-stopped
+    env_file:
+      - /opt/leyline/env/planner.env
+    environment:
+      # Refuses to start if HoYoLAB cookies or a Notion token ever land in its env.
+      GPLANNER_PLANNER_ONLY: "1"
+    volumes:
+      # Map, Amber, meta and talent-group caches, and the exploration history.
+      - planner_cache:/home/planner/app/.cache
+    # It plans for a few seconds after each queued run and sleeps otherwise.
+    mem_limit: 320m
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
 volumes:
   n8n_data:
   n8n_output:
+  planner_cache:

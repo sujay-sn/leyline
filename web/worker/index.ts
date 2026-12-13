@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import type {
+  AccountDataResponse,
   DashboardMode,
   DashboardResponse,
   GuidesFileV1,
@@ -12,6 +13,8 @@ import type {
   MetaDataV1,
   MetaIngestResponse,
   MetaResponse,
+  PlanRun,
+  PlanStatusResponse,
   SettingsImportResponse,
   SettingsResponse,
   SnapshotV1,
@@ -51,6 +54,13 @@ import {
 } from "./db.ts";
 import { requireAccess } from "./access.ts";
 import {
+  ACCOUNT_DATA_LATEST_KEY,
+  buildAccountDataR2Key,
+  insertAccountData,
+  MAX_ACCOUNT_DATA_BYTES,
+  validateAccountData,
+} from "./account.ts";
+import {
   CalculatorUpstreamError,
   callCalculator,
   MAX_CALCULATOR_BODY_BYTES,
@@ -59,6 +69,17 @@ import {
   validateComputeRequest,
 } from "./calculator.ts";
 import { DEMO_SNAPSHOT, isDemoHostname } from "./demo.ts";
+import {
+  answerRefresh,
+  claimPlanRun,
+  DEMO_PLAN_STATUS,
+  finishPlanRun,
+  pendingRefresh,
+  queuePlanRun,
+  readPlanStatus,
+  requestRefresh,
+  validateFinish,
+} from "./plan.ts";
 import {
   buildGuidesR2Key,
   buildSnapshotR2Key,
@@ -352,6 +373,7 @@ async function handleMetaIngest(c: Context<{ Bindings: WorkerEnv }>) {
       characters: meta.characters.length,
       teams: meta.teams.length,
     });
+    await queuePlanRun(c.env.DB, "meta", new Date());
 
     const body: MetaIngestResponse = {
       ok: true,
@@ -697,6 +719,7 @@ app.put("/api/guides/matches", requireMetaUploadAuth, async (c) => {
   const datedKey = buildGuidesR2Key(uploadedAt);
   await putJsonObject(c.env.BUCKET, datedKey, text);
   await putJsonObject(c.env.BUCKET, GUIDES_LATEST_KEY, text);
+  await queuePlanRun(c.env.DB, "guides", new Date());
   logJson("info", "guides_uploaded", {
     r2_key: datedKey,
     amber_version: guides.amber_version,
@@ -740,6 +763,108 @@ app.put("/api/guides/playlists/:playlistId", async (c) => {
     return c.json({ error: "No such playlist" }, 404);
   }
   return c.json({ playlist_id: id, tracked }, 200);
+});
+
+// From `gplanner collect` on the PC: the account data that takes the cookies.
+app.post("/api/account-data", requireBearerAuth, async (c) => {
+  const raw = await readBoundedJsonBody(c.req.raw, MAX_ACCOUNT_DATA_BYTES);
+  const summary = validateAccountData(raw);
+  const id = crypto.randomUUID();
+  const receivedAt = new Date().toISOString();
+  const r2Key = buildAccountDataR2Key(summary.collected_at, id);
+  const text = JSON.stringify(raw);
+  await putJsonObject(c.env.BUCKET, r2Key, text);
+  // A push that arrives late never replaces a newer collection as the latest.
+  const newest = await c.env.DB.prepare(
+    "SELECT collected_at FROM account_data ORDER BY collected_at DESC LIMIT 1",
+  ).first<{ collected_at: string }>();
+  const latest = newest === null || Date.parse(summary.collected_at) >= Date.parse(newest.collected_at);
+  if (latest) {
+    await putJsonObject(c.env.BUCKET, ACCOUNT_DATA_LATEST_KEY, text);
+  }
+  await insertAccountData(c.env.DB, { ...summary, id, r2_key: r2Key, received_at: receivedAt });
+  await answerRefresh(c.env.DB, summary.collected_at, new Date(receivedAt));
+  if (latest) {
+    await queuePlanRun(c.env.DB, "collected", new Date(receivedAt));
+  }
+  const owned = (raw as { owned: unknown[] | null }).owned;
+  await insertSyncLog(c.env.DB, {
+    snapshot_id: null,
+    status: summary.cookies_expired ? "error" : "ok",
+    source: "api-account-data",
+    server_day: summary.server_day,
+    schema_version: 1,
+    characters_count: summary.characters_count ?? 0,
+    teams_count: 0,
+    materials_count: owned?.length ?? 0,
+    warnings_count: summary.failures_count,
+    r2_key: r2Key,
+    message: summary.cookies_expired
+      ? "Collected account data: the HoYoLAB cookies were rejected"
+      : `Collected account data: ${summary.characters_count ?? 0} characters, ` +
+        `${summary.has_inventory ? "inventory read" : "no inventory"}, ${summary.failures_count} problems`,
+    created_at: receivedAt,
+  });
+  logJson("info", "account_data_received", { id, r2_key: r2Key, latest, failures: summary.failures_count });
+  const body: AccountDataResponse = {
+    id,
+    collected_at: summary.collected_at,
+    server_day: summary.server_day,
+    latest,
+  };
+  return c.json(body, 201);
+});
+
+// For the planner: the latest collection, exactly as the collector pushed it.
+app.get("/api/account-data/latest", requireBearerAuth, async (c) => {
+  if (isDemoHost(c)) {
+    return c.json({ error: "Not available on the demo" }, 404);
+  }
+  const object = await c.env.BUCKET.get(ACCOUNT_DATA_LATEST_KEY);
+  if (object === null) {
+    return c.json({ error: "No account data collected yet" }, 404);
+  }
+  return new Response(object.body, { status: 200, headers: { "Content-Type": "application/json" } });
+});
+
+// The Refresh button: asks the collector on the PC for a fresh collection.
+app.post("/api/account-data/refresh", async (c) => {
+  const requestedAt = await requestRefresh(c.env.DB, new Date());
+  return c.json({ refresh_requested_at: requestedAt }, 202);
+});
+
+// For `gplanner collect --auto`: whether a Refresh is waiting.
+app.get("/api/account-data/refresh", requireBearerAuth, async (c) => {
+  if (isDemoHost(c)) {
+    return c.json({ error: "Not available on the demo" }, 404);
+  }
+  return c.json({ refresh_requested_at: await pendingRefresh(c.env.DB) }, 200);
+});
+
+// The Re-plan button.
+app.post("/api/plan/runs", async (c) => {
+  const run = await queuePlanRun(c.env.DB, "replan", new Date());
+  return c.json({ run }, 202);
+});
+
+app.get("/api/plan/status", async (c) => {
+  const body: PlanStatusResponse = isDemoHost(c) ? DEMO_PLAN_STATUS : await readPlanStatus(c.env.DB);
+  return c.json(body, 200);
+});
+
+// For the planner: the next run to do, leased for ten minutes. 204 when there's none.
+app.post("/api/plan/claim", requireBearerAuth, async (c) => {
+  const run = await claimPlanRun(c.env.DB, new Date());
+  if (run === null) return c.body(null, 204);
+  return c.json({ run } satisfies { run: PlanRun }, 200);
+});
+
+app.post("/api/plan/runs/:runId/finish", requireBearerAuth, async (c) => {
+  const finish = validateFinish(await readBoundedJsonBody(c.req.raw, 4096));
+  if (!(await finishPlanRun(c.env.DB, c.req.param("runId"), finish, new Date()))) {
+    return c.json({ error: "No such running plan run" }, 404);
+  }
+  return c.json({ ok: true }, 200);
 });
 
 // For the planner: HoYoLAB's public calculator, which refuses Google Cloud but
@@ -788,4 +913,13 @@ app.all("*", async (c) => {
   return c.json({ error: "Not found" }, 404);
 });
 
-export default app;
+/**
+ * The cron after the daily reset (wrangler.jsonc `triggers.crons`): queue a plan for
+ * the new server day, so the app has one even when the PC is off.
+ */
+async function scheduled(_controller: ScheduledController, env: WorkerEnv): Promise<void> {
+  const run = await queuePlanRun(env.DB, "reset", new Date());
+  logJson("info", "plan_run_queued", { id: run.id, reason: run.reason });
+}
+
+export default { fetch: app.fetch, routes: app.routes, scheduled };

@@ -5,23 +5,26 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import datetime
 import io
 import json
 import os
 import sys
 import tempfile
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from gplanner import collection as collection_format
 from gplanner import exploration_cache
 from gplanner.ambr import client as ambr_client
 from gplanner.ambr.client import AmbrApi, AmbrError, AmbrResult, load_ambr
 from gplanner.clock import Clock, day_title
+from gplanner.collection import Collection, OwnedMaterial, notes_as_of
 from gplanner.config import ConfigError, Settings, project_root, save_env_values
 from gplanner.guides import GuidesData, GuidesError, default_guides_path, load_guides
-from gplanner.hoyolab import cost_cache
+from gplanner.hoyolab import cost_cache, talent_cache
 from gplanner.hoyolab import map as hoyomap
 from gplanner.hoyolab.client import HoyolabAuthError, HoyolabClient, HoyolabError
 from gplanner.hoyolab.map import MapApi, MapError, MapResult, load_map
@@ -34,6 +37,7 @@ from gplanner.models import (
     BatchMaterialSource,
     BuildTarget,
     CharacterSnapshot,
+    CostRequest,
     DailyNotes,
     ExplorationStats,
     Material,
@@ -76,6 +80,9 @@ from gplanner.web import (
 )
 from gplanner.web import guides as web_guides
 from gplanner.web import settings as web_settings
+from gplanner.web.account import push_account_data
+from gplanner.web.queue import claim_plan_run, finish_plan_run, refresh_requested
+from gplanner.web.relay import CalculatorRelay, fetch_account_data, relay_costs
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -173,6 +180,23 @@ class NeedsRun:
     calculator_line: str = ""
     notes: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Also shown on the day's plan.
+    plan_warnings: list[str] = field(default_factory=list)
+
+
+# Prices the build targets: costs by character key, the keys that failed, material
+# sources, and owned amounts by item (None when unknown).
+Pricer = Callable[
+    [Settings, Sequence[BuildTarget], NeedsRun],
+    Awaitable[
+        tuple[
+            dict[str, tuple[MaterialCost, ...]],
+            set[str],
+            Mapping[int, BatchMaterialSource] | None,
+            Mapping[int, int] | None,
+        ]
+    ],
+]
 
 
 _NO_TARGET_NOTE = (
@@ -759,6 +783,8 @@ async def _run(
     snapshot_path: Path | None = None,
     no_ingest: bool = False,
     no_notion: bool = False,
+    collection: Collection | None = None,
+    pricer: Pricer | None = None,
 ) -> RunResult:
     """Plan the day in memory and publish it (DESIGN.md sections 8 and 11).
 
@@ -767,6 +793,9 @@ async def _run(
     and the run goes on, so a plan still comes out with a warning saying what's
     missing. Expired cookies skip everything that needs HoYoLAB. When Notion is set
     up, the plan is then copied there; a Notion failure is only a warning.
+
+    With a ``collection`` (``gplanner plan``) nothing is read from HoYoLAB: the
+    roster, notes and exploration come from it, and ``pricer`` prices the targets.
     """
     # Bad data files stop the run before any request.
     data_dir = classify.default_data_dir()
@@ -808,21 +837,43 @@ async def _run(
     _section("roster")
     roster: RosterResult | None = None
     hoyolab: HoyolabClient | None = None
-    try:
-        hoyolab = HoyolabClient.from_settings(settings)
-        roster = await hoyolab.fetch_roster()
-    except HoyolabAuthError as exc:
-        result.cookies_expired = True
-        result.failures.append(f"Roster and needs not planned: {exc}")
-        print(f"Skipped: {exc}")
-    except (ConfigError, HoyolabError) as exc:
-        result.failures.append(f"Roster not read: {exc}")
-        print(f"Failed: {exc}")
+    if collection is not None:
+        roster = collection.roster
+        result.cookies_expired = collection.cookies_expired
+        result.failures.extend(f"Collection: {item}" for item in collection.failures)
+        print(
+            f"Account data: collected {collection.collected_at} "
+            f"(server day {collection.server_day})."
+        )
+        collected_day = datetime.date.fromisoformat(collection.server_day)
+        if collected_day != clock.server_day(now):
+            warn(
+                [
+                    f"Account data is from {day_title(collected_day)}: the PC hasn't collected "
+                    "since the reset, so resin, commissions and shortages are estimated."
+                ],
+                on_plan=True,
+            )
+        if roster is None:
+            print("Skipped: the collection has no roster.")
+        else:
+            print(f"Roster: {len(roster.characters)} characters (collected).")
     else:
-        print(f"Roster: {len(roster.characters)} characters.")
-        for item in roster.notes:
-            print(f"note: {item}")
-        warn(roster.warnings)
+        try:
+            hoyolab = HoyolabClient.from_settings(settings)
+            roster = await hoyolab.fetch_roster()
+        except HoyolabAuthError as exc:
+            result.cookies_expired = True
+            result.failures.append(f"Roster and needs not planned: {exc}")
+            print(f"Skipped: {exc}")
+        except (ConfigError, HoyolabError) as exc:
+            result.failures.append(f"Roster not read: {exc}")
+            print(f"Failed: {exc}")
+        else:
+            print(f"Roster: {len(roster.characters)} characters.")
+            for item in roster.notes:
+                print(f"note: {item}")
+            warn(roster.warnings)
 
     ambr_data: AmbrData | None = None
     try:
@@ -905,14 +956,14 @@ async def _run(
     else:
         needs_run = NeedsRun()
         try:
-            costs, failed_costs, batch_sources, owned_by_item = await _resolve_costs(
+            costs, failed_costs, batch_sources, owned_by_item = await (pricer or _resolve_costs)(
                 settings, targets, needs_run
             )
         except HoyolabAuthError as exc:
             result.cookies_expired = True
             result.failures.append(f"Needs not planned: {exc}")
             print(f"Skipped: {exc}")
-        except (ConfigError, HoyolabError) as exc:
+        except (ConfigError, HoyolabError, WebIngestError) as exc:
             result.failures.append(f"Needs not planned: {exc}")
             print(f"Failed: {exc}")
         else:
@@ -934,6 +985,7 @@ async def _run(
             for item in needs_run.notes:
                 print(f"note: {item}")
             warn(needs_run.warnings)
+            warn(needs_run.plan_warnings, on_plan=True)
 
     needs = farm_needs(targets, costs)
     farm_mats, material_warnings = farm_materials(
@@ -949,6 +1001,16 @@ async def _run(
     _section("plan")
     page_warnings = [*result.failures, *plan_warnings]
     daily_notes: DailyNotes | None = None
+    if collection is not None and collection.notes is not None:
+        collected_at = datetime.datetime.fromisoformat(collection.collected_at)
+        collected_day = datetime.date.fromisoformat(collection.server_day)
+        today = clock.server_day(now)
+        daily_notes = notes_as_of(
+            collection.notes,
+            int((clock.now_utc(now) - collected_at).total_seconds()),
+            new_day=today != collected_day,
+            new_week=today.isocalendar()[:2] != collected_day.isocalendar()[:2],
+        )
     if hoyolab is not None and not result.cookies_expired:
         try:
             daily_notes = await hoyolab.fetch_notes()
@@ -961,6 +1023,8 @@ async def _run(
     # Exploration. Only a warning when it fails: nothing else in the plan needs it.
     exploration: ExplorationStats | None = None
     explored_changes: ExplorationChanges | None = None
+    if collection is not None:
+        exploration = collection.exploration
     if hoyolab is not None and not result.cookies_expired:
         try:
             exploration = await hoyolab.fetch_exploration()
@@ -1113,6 +1177,519 @@ def cmd_run(args: argparse.Namespace) -> int:
         return EXIT_OK
 
 
+# collect
+
+
+def default_collection_file() -> Path:
+    return project_root() / "out" / "collection.json"
+
+
+def default_collect_log_file() -> Path:
+    return project_root() / "logs" / "collect.log"
+
+
+async def _current_targets(
+    settings: Settings, characters: Sequence[CharacterSnapshot], *, dry_run: bool
+) -> tuple[list[BuildTarget], list[str]]:
+    """The build targets ``run`` would plan with now: app settings, meta and auto-pilot."""
+    warnings: list[str] = []
+    app = await fetch_settings(settings, web_settings.default_cache_dir())
+    warnings.extend(app.warnings)
+    try:
+        meta_result = await load_meta_from_settings(
+            settings, meta_client.default_cache_dir(), dry_run=dry_run
+        )
+    except MetaError as exc:
+        meta_result = MetaResult(None, None, (f"Meta: {exc}",))
+    ambr_data: AmbrData | None = None
+    try:
+        async with AmbrApi() as fetch:
+            ambr_data = (await load_ambr(fetch, ambr_client.default_cache_dir())).data
+    except AmbrError as exc:
+        warnings.append(f"Ambr: {exc}")
+    plan: RecommendationPlan | None = None
+    if meta_result.data is not None:
+        manual, forced_active, forced_benched = overrides_from_settings(app.data)
+        plan = build_recommendations(
+            characters,
+            meta_result.data,
+            ambr_data=ambr_data,
+            manual_overrides=manual,
+            forced_active_team_keys=forced_active,
+            forced_inactive_team_keys=forced_benched,
+            satisfied_team_keys=satisfied_teams_from_settings(app.data),
+        )
+    else:
+        warnings.extend(meta_result.warnings)
+    targets, target_warnings = build_targets(characters, plan, app.data)
+    warnings.extend(target_warnings)
+    return targets, warnings
+
+
+async def _inventory(
+    settings: Settings,
+    hoyolab: Any,
+    characters: Sequence[CharacterSnapshot],
+    *,
+    dry_run: bool,
+) -> tuple[tuple[OwnedMaterial, ...] | None, tuple[CostRequest, ...], list[str]]:
+    """What you have toward the current build targets, as ``run`` reads it.
+
+    Read against the targets only: asked against bigger ones, the calculator
+    spends more lower tiers on crafting and reports less in hand (DESIGN.md, M11b
+    phase 3 plan). Returns the materials (None when HoYoLAB didn't link the
+    answer to the account), the requests they're for, and what went wrong.
+    """
+    targets, warnings = await _current_targets(settings, characters, dry_run=dry_run)
+    for item in warnings:
+        print(f"warning: {item}", file=sys.stderr)
+    requests = tuple(
+        request for target in targets if not (request := cost_request(target).request).is_empty
+    )
+    print(f"Targets: {len(targets)} building, {len(requests)} with something to raise.")
+    if not requests:
+        return (), (), []
+    batch = await hoyolab.fetch_batch_costs(requests)
+    if not batch.has_user_info:
+        problem = (
+            "Inventory not read: HoYoLAB didn't link the calculator to the account, "
+            "so shortages count nothing as owned."
+        )
+        return None, requests, [problem]
+    owned = tuple(
+        OwnedMaterial(cost.item_id, max(cost.quantity - cost.lacking, 0))
+        for cost in sorted(batch.overall, key=lambda cost: cost.item_id)
+        if cost.lacking is not None
+    )
+    print(f"Inventory: {len(owned)} materials.")
+    return owned, requests, []
+
+
+async def _gather(
+    settings: Settings,
+    *,
+    clock: Clock,
+    now: Any,
+    dry_run: bool = False,
+    hoyolab: Any = None,
+) -> Collection:
+    """Everything the planner needs that takes the cookies, as one collection.
+
+    A part that fails is left out and named in ``failures``; expired cookies stop
+    the rest, since every later call would fail the same way.
+    """
+    failures: list[str] = []
+    expired = False
+    if hoyolab is None:
+        hoyolab = HoyolabClient.from_settings(settings)
+
+    def failed(what: str, exc: HoyolabError) -> None:
+        nonlocal expired
+        if isinstance(exc, HoyolabAuthError):
+            expired = True
+        failures.append(f"{what}: {exc}")
+        print(f"Failed: {what}: {exc}")
+
+    _section("roster")
+    roster: RosterResult | None = None
+    try:
+        roster = await hoyolab.fetch_roster()
+    except HoyolabError as exc:
+        failed("Roster not read", exc)
+    else:
+        print(f"Roster: {len(roster.characters)} characters.")
+        for item in roster.notes:
+            print(f"note: {item}")
+        for item in roster.warnings:
+            print(f"warning: {item}", file=sys.stderr)
+
+    notes: DailyNotes | None = None
+    exploration: ExplorationStats | None = None
+    if not expired:
+        _section("notes")
+        try:
+            notes = await hoyolab.fetch_notes()
+        except HoyolabError as exc:
+            failed("Real-Time Notes not read", exc)
+        else:
+            print(f"Notes: resin {notes.current_resin}/{notes.max_resin}.")
+    if not expired:
+        _section("exploration")
+        try:
+            exploration = await hoyolab.fetch_exploration()
+        except HoyolabError as exc:
+            failed("Exploration not read", exc)
+        else:
+            print(f"Exploration: {len(exploration.regions)} regions.")
+
+    owned: tuple[OwnedMaterial, ...] | None = None
+    inventory_for: tuple[CostRequest, ...] = ()
+    if roster is not None and not expired:
+        _section("inventory")
+        try:
+            owned, inventory_for, problems = await _inventory(
+                settings, hoyolab, roster.characters, dry_run=dry_run
+            )
+        except HoyolabError as exc:
+            failed("Inventory not read", exc)
+        else:
+            for item in problems:
+                print(f"warning: {item}", file=sys.stderr)
+            failures.extend(problems)
+
+    return Collection(
+        collected_at=clock.now_utc(now).isoformat(timespec="seconds"),
+        server_day=clock.server_day(now).isoformat(),
+        roster=roster,
+        notes=notes,
+        exploration=exploration,
+        owned=owned,
+        inventory_for=inventory_for,
+        failures=tuple(failures),
+        cookies_expired=expired,
+    )
+
+
+def _write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".collection-", suffix=".tmp", dir=path.parent)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _last_collection_file() -> Path:
+    return project_root() / ".cache" / "collect" / "last.json"
+
+
+def _collect_due(settings: Settings, today: datetime.date) -> str | None:
+    """Why ``collect --auto`` should collect now, or None to skip quietly.
+
+    Once a server day, and whenever a Refresh from HoYoLAB is waiting in the app.
+    """
+    try:
+        last = json.loads(_last_collection_file().read_text(encoding="utf-8"))
+        last_day = datetime.date.fromisoformat(str(last["server_day"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no collection yet"
+    if last_day != today:
+        return "new server day"
+    try:
+        asked = asyncio.run(refresh_requested(settings))
+    except WebIngestError as exc:
+        print(f"warning: {exc}", file=sys.stderr)
+        return None
+    return f"Refresh asked for at {asked}" if asked else None
+
+
+def _remember_collection(collected: Collection) -> None:
+    path = _last_collection_file()
+    _write_text(
+        path,
+        json.dumps({"server_day": collected.server_day, "collected_at": collected.collected_at}),
+    )
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    reason = None
+    if args.auto:
+        try:
+            settings = Settings.load()
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        clock = Clock(settings)
+        reason = _collect_due(settings, clock.server_day(clock.now_utc()))
+        if reason is None:
+            return EXIT_OK  # Nothing to do; the scheduler calls again in a few minutes.
+    log_file = None if args.no_log else (args.log_file or default_collect_log_file())
+    with _logging_to(log_file):
+        if reason:
+            print(f"== collect --auto: {reason}")
+        try:
+            settings = Settings.load()
+            clock = Clock(settings)
+            now = clock.now_utc()
+            mode = ", dry run" if args.dry_run else ""
+            print(
+                f"== collect at {clock.to_local(now).isoformat(timespec='minutes')} "
+                f"({now.isoformat(timespec='minutes')}), "
+                f"server day {day_title(clock.server_day(now))}{mode}"
+            )
+            collected = asyncio.run(_gather(settings, clock=clock, now=now, dry_run=args.dry_run))
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print("== collect failed: nothing was collected.")
+            return EXIT_FAILED
+
+        body = collection_format.dumps(collected)
+        path = (args.file or default_collection_file()).expanduser().resolve()
+        size = f"{len(body.encode()) / 1024:.0f} KB"
+        pushed_ok = True
+        if args.dry_run:
+            print(f"Collection: {path} ({size}, dry run, not written or pushed).")
+        else:
+            _write_text(path, body + "\n")
+            print(f"Collection: {path} ({size}).")
+            if settings.web_ingest_url is None:
+                print("Account data: WEB_INGEST_URL isn't set, so nothing was pushed.")
+            elif args.no_push:
+                print("Account data: not pushed (--no-push).")
+            else:
+                try:
+                    pushed = asyncio.run(push_account_data(settings, body))
+                except WebIngestError as exc:
+                    pushed_ok = False
+                    print(f"warning: Account data not pushed: {exc}", file=sys.stderr)
+                else:
+                    print(f"Account data: pushed ({pushed.id}).")
+            if pushed_ok and not collected.cookies_expired:
+                _remember_collection(collected)
+
+        # The Notion copy is made here on the PC, so the VM never holds a Notion token.
+        enabled, why_not = notion_mirror.configured(settings)
+        if not args.no_notion and (enabled or why_not) and collected.roster is not None:
+            print("-- plan for the Notion copy")
+            try:
+                asyncio.run(
+                    _run(
+                        settings,
+                        dry_run=args.dry_run,
+                        no_ingest=True,
+                        collection=collected,
+                        pricer=_relay_pricer(collected),
+                    )
+                )
+            except (ConfigError, classify.DataFileError, WebIngestError) as exc:
+                print(f"warning: Notion copy not updated: {exc}", file=sys.stderr)
+
+        if collected.failures or not pushed_ok:
+            count = len(collected.failures) + (0 if pushed_ok else 1)
+            print(f"== collect finished with problems: {count} failed or skipped.")
+            return EXIT_FAILED
+        print("== collect finished.")
+        return EXIT_OK
+
+
+# plan
+
+
+def _relay_pricer(collection: Collection, cache_dir: Path | None = None) -> Pricer:
+    """Prices targets through the app's calculator relay; owned amounts come from
+    the collection. A target that changed since the collection was read gets
+    estimated shortages, and the plan says so."""
+
+    async def price(
+        settings: Settings, targets: Sequence[BuildTarget], run: NeedsRun
+    ) -> tuple[
+        dict[str, tuple[MaterialCost, ...]],
+        set[str],
+        Mapping[int, BatchMaterialSource] | None,
+        Mapping[int, int] | None,
+    ]:
+        costs: dict[str, tuple[MaterialCost, ...]] = {}
+        active: list[tuple[BuildTarget, CostRequest]] = []
+        at_target = 0
+        for target in targets:
+            plan = cost_request(target)
+            run.warnings.extend(plan.warnings)
+            run.notes.extend(plan.notes)
+            if plan.request.is_empty:
+                at_target += 1
+                costs[target.page_id] = ()
+                run.notes.append(_NO_TARGET_NOTE.format(name=target.name))
+            else:
+                active.append((target, plan.request))
+        owned = collection.owned_by_item()
+        if not active:
+            run.calculator_line = (
+                f"Calculator: {len(targets)} building, 0 priced, {at_target} at target."
+            )
+            return costs, set(), None, owned
+        cache = talent_cache.TalentGroupCache(cache_dir or talent_cache.default_cache_dir())
+        batch, warnings = await relay_costs(
+            CalculatorRelay(settings), [request for _, request in active], cache
+        )
+        run.warnings.extend(warnings)
+        for target, request in active:
+            costs[target.page_id] = batch.per_character.get(request.hoyo_id, ())
+        read_for = set(collection.inventory_for)
+        changed = [target.name for target, request in active if request not in read_for]
+        if changed and owned is not None:
+            run.plan_warnings.append(
+                f"Shortages for {', '.join(changed)} are estimated: "
+                f"{'their targets' if len(changed) > 1 else 'the target'} changed since the PC "
+                "last read your inventory. Refresh from HoYoLAB for exact numbers."
+            )
+        inventory = "inventory from the collection" if owned is not None else "no inventory"
+        run.calculator_line = (
+            f"Calculator: {len(targets)} building, {len(active)} priced through the app "
+            f"({inventory}), {at_target} at target."
+        )
+        return costs, set(), batch.sources, owned
+
+    return price
+
+
+async def _plan_once(settings: Settings, snapshot_path: Path | None) -> tuple[bool, str]:
+    """One queued run: plan from the latest collection and push. (pushed?, message)"""
+    try:
+        collected = await fetch_account_data(settings)
+        result = await _run(
+            settings,
+            dry_run=False,
+            snapshot_path=snapshot_path,
+            no_notion=True,
+            collection=collected,
+            pricer=_relay_pricer(collected),
+        )
+    except (ConfigError, classify.DataFileError, WebIngestError) as exc:
+        return False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - the planner keeps serving after a bad run
+        return False, f"{type(exc).__name__}: {exc}"
+    if result.ingest_status != "pushed":
+        why = next((w for w in reversed(result.warnings) if w.startswith("Web ingest")), "")
+        return False, why or f"the plan wasn't pushed ({result.ingest_status})"
+    problems = len(result.failures)
+    return True, "Plan pushed" + (f" with {problems} problems" if problems else "")
+
+
+async def _serve(
+    settings: Settings,
+    *,
+    snapshot_path: Path | None,
+    poll_seconds: float,
+    once: bool = False,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> int:
+    """Claim queued runs and plan each one. With ``once``, stop when the queue is empty."""
+    handled = 0
+    while True:
+        try:
+            run = await claim_plan_run(settings)
+        except WebIngestError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+            if once:
+                return handled
+            await sleep(poll_seconds)
+            continue
+        if run is None:
+            if once:
+                return handled
+            await sleep(poll_seconds)
+            continue
+        handled += 1
+        print(f"== plan run {run.id} ({run.reason}, asked for {run.requested_at})")
+        ok, message = await _plan_once(settings, snapshot_path)
+        print(f"== plan run {'done' if ok else 'failed'}: {message}")
+        try:
+            await finish_plan_run(settings, run.id, ok=ok, message=message)
+        except WebIngestError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+
+
+# Set in the VM's planner container: refuse to start holding cookies or a Notion token.
+PLANNER_ONLY_ENV = "GPLANNER_PLANNER_ONLY"
+
+
+def _planner_held_secrets(settings: Settings) -> list[str]:
+    held = {
+        "HOYOLAB_LTUID_V2": settings.hoyolab_ltuid_v2,
+        "HOYOLAB_LTOKEN_V2": settings.hoyolab_ltoken_v2,
+        "HOYOLAB_LTMID_V2": settings.hoyolab_ltmid_v2,
+        "GENSHIN_UID": settings.genshin_uid,
+        "NOTION_TOKEN": settings.notion_token,
+    }
+    return [key for key, value in held.items() if value]
+
+
+def cmd_plan(args: argparse.Namespace) -> int:
+    log_file = None if args.no_log else (args.log_file or default_plan_log_file())
+    if args.serve:
+        with _logging_to(log_file):
+            try:
+                settings = Settings.load()
+                snapshot_path = _resolve_snapshot_path(
+                    settings, snapshot_file=args.snapshot_file, no_snapshot=False
+                )
+            except ConfigError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_FAILED
+            held = _planner_held_secrets(settings)
+            if held and os.environ.get(PLANNER_ONLY_ENV, "").strip() == "1":
+                print(
+                    f"error: the planner runs without cookies or a Notion token, but "
+                    f"{', '.join(held)} {'is' if len(held) == 1 else 'are'} set. "
+                    "Remove them from its env file.",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILED
+            print(f"== planner serving, checking every {args.poll:g} s")
+            try:
+                asyncio.run(_serve(settings, snapshot_path=snapshot_path, poll_seconds=args.poll))
+            except KeyboardInterrupt:
+                print("== planner stopped.")
+            return EXIT_OK
+    with _logging_to(log_file):
+        try:
+            settings = Settings.load()
+            snapshot_path = _resolve_snapshot_path(
+                settings, snapshot_file=args.snapshot_file, no_snapshot=args.no_snapshot
+            )
+            clock = Clock(settings)
+            now = clock.now_utc()
+            mode = ", dry run" if args.dry_run else ""
+            print(
+                f"== plan at {clock.to_local(now).isoformat(timespec='minutes')} "
+                f"({now.isoformat(timespec='minutes')}), "
+                f"server day {day_title(clock.server_day(now))}{mode}"
+            )
+            if args.collection is not None:
+                collected = collection_format.loads(
+                    args.collection.expanduser().read_text(encoding="utf-8")
+                )
+            else:
+                collected = asyncio.run(fetch_account_data(settings))
+            result = asyncio.run(
+                _run(
+                    settings,
+                    dry_run=args.dry_run,
+                    snapshot_path=snapshot_path,
+                    no_ingest=args.no_ingest,
+                    no_notion=True,
+                    collection=collected,
+                    pricer=_relay_pricer(collected),
+                )
+            )
+        except (
+            ConfigError,
+            classify.DataFileError,
+            WebIngestError,
+            collection_format.CollectionError,
+            OSError,
+        ) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print("== plan failed: no plan was made.")
+            return EXIT_FAILED
+
+        if args.dry_run:
+            print("Dry run: no snapshot was written or pushed.")
+        if result.failures or result.cookies_expired:
+            print(f"== plan finished with problems: {len(result.failures)} failed or skipped.")
+            return EXIT_FAILED
+        print("== plan finished.")
+        return EXIT_OK
+
+
+def default_plan_log_file() -> Path:
+    return project_root() / "logs" / "plan.log"
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="gplanner", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1230,6 +1807,93 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip copying the plan into Notion, even when NOTION_TOKEN is set.",
     )
     run.set_defaults(func=cmd_run)
+
+    collect = commands.add_parser(
+        "collect",
+        help=(
+            "Read everything that needs your cookies (roster, notes, exploration, "
+            "inventory) and push it to the app for the planner."
+        ),
+    )
+    collect.add_argument(
+        "--dry-run", action="store_true", help="Collect and print, but write and push nothing."
+    )
+    collect.add_argument(
+        "--file",
+        type=Path,
+        help="Write the collection here. Default: out/collection.json in the project folder.",
+    )
+    collect.add_argument(
+        "--no-push", action="store_true", help="Write the collection but don't push it."
+    )
+    collect_log = collect.add_mutually_exclusive_group()
+    collect_log.add_argument(
+        "--log-file",
+        type=Path,
+        help="Append the output here. Default: logs/collect.log in the project folder.",
+    )
+    collect_log.add_argument("--no-log", action="store_true", help="Only print.")
+    collect.add_argument(
+        "--auto",
+        action="store_true",
+        help=(
+            "For the scheduler: collect only once a server day or when a Refresh is "
+            "waiting in the app. Otherwise exit quietly."
+        ),
+    )
+    collect.add_argument(
+        "--no-notion",
+        action="store_true",
+        help="Skip the Notion copy, even when NOTION_TOKEN is set.",
+    )
+    collect.set_defaults(func=cmd_collect)
+
+    plan = commands.add_parser(
+        "plan",
+        help=(
+            "Plan the day from the latest collection in the app, with no cookies: "
+            "what the planner on the VM runs."
+        ),
+    )
+    plan.add_argument(
+        "--dry-run", action="store_true", help="Plan and print, but write and push nothing."
+    )
+    plan.add_argument(
+        "--collection",
+        type=Path,
+        help="Plan from this collection file instead of the latest one in the app.",
+    )
+    plan_snapshot = plan.add_mutually_exclusive_group()
+    plan_snapshot.add_argument(
+        "--snapshot-file",
+        type=Path,
+        help="Write the snapshot here. Default: out/snapshot.json in the project folder.",
+    )
+    plan_snapshot.add_argument(
+        "--no-snapshot", action="store_true", help="Skip writing snapshot.json."
+    )
+    plan.add_argument(
+        "--no-ingest", action="store_true", help="Don't push the snapshot to the app."
+    )
+    plan_log = plan.add_mutually_exclusive_group()
+    plan_log.add_argument(
+        "--log-file",
+        type=Path,
+        help="Append the output here. Default: logs/plan.log in the project folder.",
+    )
+    plan_log.add_argument("--no-log", action="store_true", help="Only print.")
+    plan.add_argument(
+        "--serve",
+        action="store_true",
+        help="Keep running: plan each run queued in the app (Re-plan, a collection, the reset).",
+    )
+    plan.add_argument(
+        "--poll",
+        type=float,
+        default=30.0,
+        help="With --serve, seconds between checks of the queue. Default: 30.",
+    )
+    plan.set_defaults(func=cmd_plan)
     return parser
 
 

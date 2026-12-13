@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App, { appRoutes } from "../src/App.tsx";
 import { resetSignedOut } from "../src/lib/api.ts";
 import demoSnapshot from "../src/data/demo-snapshot.json";
-import type { DashboardResponse, GuidesStateResponse, SnapshotV1, SyncLogEntry } from "../src/types/snapshot.ts";
+import type {
+  DashboardResponse,
+  GuidesStateResponse,
+  PlanStatusResponse,
+  SnapshotV1,
+  SyncLogEntry,
+} from "../src/types/snapshot.ts";
 
 const DEMO = demoSnapshot as SnapshotV1;
 // Demo server day is Sunday 2026-12-06; its reset is 2026-12-07T09:00Z.
@@ -21,6 +27,8 @@ interface FakeApi {
   guides?: GuidesStateResponse;
   /** Status for guide progress writes; 200 by default. */
   guidesStatus?: number;
+  /** What /api/plan/status answers; the plan bar stays hidden without it. */
+  planStatus?: PlanStatusResponse;
 }
 
 const NO_GUIDES: GuidesStateResponse = { playlists: [], videos: [], watch: [], progress: [], read_only: false };
@@ -75,6 +83,26 @@ function installApi(api: FakeApi = {}) {
     }
     if (url === "/api/collections" && method === "PUT") return json(JSON.parse(String(init?.body)));
     if (url.startsWith("/api/sync-logs")) return json({ logs: api.syncLogs ?? [] });
+    if (url === "/api/plan/status" && api.planStatus) return json(api.planStatus);
+    if (url === "/api/plan/runs" && method === "POST" && api.planStatus) {
+      const run = {
+        id: "run-1",
+        reason: "replan",
+        status: "queued",
+        requested_at: new Date().toISOString(),
+        claimed_at: null,
+        lease_until: null,
+        finished_at: null,
+        message: null,
+      } as const;
+      api.planStatus = { ...api.planStatus, queued: run };
+      return json({ run }, 202);
+    }
+    if (url === "/api/account-data/refresh" && method === "POST" && api.planStatus) {
+      const at = new Date().toISOString();
+      api.planStatus = { ...api.planStatus, refresh_requested_at: at };
+      return json({ refresh_requested_at: at }, 202);
+    }
     if (url === "/api/guides/state") return json(api.guides ?? NO_GUIDES);
     if (url.startsWith("/api/guides/progress/") && method === "PUT") {
       if (api.guidesStatus && api.guidesStatus >= 400) return json({ error: "nope" }, api.guidesStatus);
@@ -157,7 +185,7 @@ describe("Today", () => {
       ),
     );
     expect(within(group).getByRole("button", { name: "Finish first team" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText(/Finish first team starts from your next gplanner run/)).toBeInTheDocument();
+    expect(screen.getByText(/Finish first team starts from the next plan: press Re-plan/)).toBeInTheDocument();
   });
 
   it("ticks a run, saves it to the server day and remembers it locally", async () => {
@@ -388,7 +416,7 @@ describe("Settings stored in the app", () => {
         }),
       ),
     );
-    expect(await within(panel).findByText(/picks this up on your next gplanner run/)).toBeInTheDocument();
+    expect(await within(panel).findByText(/Press Re-plan to see it/)).toBeInTheDocument();
     expect(within(panel).getByText("Saved in the app")).toBeInTheDocument();
   });
 
@@ -455,7 +483,7 @@ describe("Settings stored in the app", () => {
         }),
       ),
     );
-    expect(screen.getAllByText(/picks this up on your next gplanner run/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Press Re-plan to see it/).length).toBeGreaterThan(0);
   });
 
   it("shows no settings controls on the read-only demo", async () => {
@@ -1031,5 +1059,75 @@ describe("Failure states", () => {
     renderAt("/nowhere");
     expect(await screen.findByRole("heading", { level: 1, name: "Nothing lives at this address" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to Today" })).toHaveAttribute("href", "/");
+  });
+});
+
+describe("plan bar", () => {
+  function planStatus(overrides: Partial<PlanStatusResponse> = {}): PlanStatusResponse {
+    const hour = 3600_000;
+    return {
+      read_only: false,
+      last_run: null,
+      queued: null,
+      account_collected_at: new Date(Date.now() - 3 * hour).toISOString(),
+      account_cookies_expired: false,
+      refresh_requested_at: null,
+      settings_changed_at: null,
+      plan_ingested_at: new Date(Date.now() - 2 * hour).toISOString(),
+      ...overrides,
+    };
+  }
+
+  it("lights up Re-plan after a setting changed and queues a run when pressed", async () => {
+    const api: FakeApi = { planStatus: planStatus({ settings_changed_at: new Date().toISOString() }) };
+    const { calls } = installApi(api);
+    renderAt("/");
+    const bar = await screen.findByRole("region", { name: "Plan" });
+    expect(within(bar).getByText(/Account data from 3h/)).toBeInTheDocument();
+    const replan = within(bar).getByRole("button", { name: "Re-plan with your changes" });
+    expect(replan).toHaveClass("button-gold");
+    fireEvent.click(replan);
+    await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url === "/api/plan/runs")).toBe(true));
+    expect(await within(bar).findByRole("button", { name: "Planning…" })).toBeDisabled();
+    expect(within(bar).getByText("Making a new plan…")).toBeInTheDocument();
+  });
+
+  it("keeps Re-plan plain when nothing changed since the plan", async () => {
+    installApi({ planStatus: planStatus({ settings_changed_at: new Date(Date.now() - 5 * 3600_000).toISOString() }) });
+    renderAt("/");
+    const bar = await screen.findByRole("region", { name: "Plan" });
+    expect(within(bar).getByRole("button", { name: "Re-plan" })).not.toHaveClass("button-gold");
+  });
+
+  it("asks the PC for a refresh and says it's waiting", async () => {
+    const api: FakeApi = { planStatus: planStatus() };
+    const { calls } = installApi(api);
+    renderAt("/");
+    const bar = await screen.findByRole("region", { name: "Plan" });
+    fireEvent.click(within(bar).getByRole("button", { name: "Refresh from HoYoLAB" }));
+    await waitFor(() =>
+      expect(calls.some((c) => c.method === "POST" && c.url === "/api/account-data/refresh")).toBe(true),
+    );
+    expect(await within(bar).findByText("Waiting for your PC to read HoYoLAB…")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Refresh asked" })).toBeDisabled();
+  });
+
+  it("warns when the PC's cookies were refused", async () => {
+    installApi({ planStatus: planStatus({ account_cookies_expired: true }) });
+    renderAt("/");
+    const bar = await screen.findByRole("region", { name: "Plan" });
+    expect(bar).toHaveClass("is-warn");
+    expect(within(bar).getByText(/HoYoLAB refused the cookies/)).toBeInTheDocument();
+  });
+
+  it("isn't shown on the demo", async () => {
+    const { calls } = installApi({
+      dashboard: dashboard({ mode: "demo", read_only: true, has_ingested: false }),
+      planStatus: planStatus({ read_only: true }),
+    });
+    renderAt("/");
+    await screen.findByRole("heading", { level: 1 });
+    expect(screen.queryByRole("region", { name: "Plan" })).toBeNull();
+    expect(calls.some((c) => c.url === "/api/plan/runs")).toBe(false);
   });
 });

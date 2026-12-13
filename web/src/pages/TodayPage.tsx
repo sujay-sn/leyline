@@ -338,7 +338,7 @@ function ResinModeControl({ planned }: { planned: ResinMode }) {
   const note = failed
     ? "Couldn't save that. Check that the planner API is running."
     : chosen !== planned
-      ? `Today's plan is ${RESIN_MODE_LABEL[planned]}. ${RESIN_MODE_LABEL[chosen]} starts from your next gplanner run.`
+      ? `Today's plan is ${RESIN_MODE_LABEL[planned]}. ${RESIN_MODE_LABEL[chosen]} starts from the next plan: press Re-plan.`
       : RESIN_MODE_HINT[chosen];
   return (
     <div className="resin-mode">

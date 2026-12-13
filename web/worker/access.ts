@@ -44,9 +44,12 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/guides/state",
     "PUT /api/guides/progress/:videoId",
     "PUT /api/guides/playlists/:playlistId",
+    "GET /api/plan/status",
+    "POST /api/plan/runs",
+    "POST /api/account-data/refresh",
   ],
-  // gplanner on the PC: pushes the plan, reads settings, ticks, meta and guides,
-  // and can price targets through the calculator relay like the planner.
+  // gplanner on the PC: pushes the plan and collections, reads settings, ticks,
+  // meta and guides, and can price targets through the calculator relay.
   pc: [
     "GET /api/health",
     "POST /api/ingest",
@@ -55,6 +58,9 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/ticks",
     "GET /api/meta.json",
     "GET /api/guides/matches",
+    "POST /api/account-data",
+    "GET /api/account-data/latest",
+    "GET /api/account-data/refresh",
     ...CALCULATOR_ROUTES,
   ],
   // n8n: uploads meta.json and guides.json, and reads videos for guide matching.
@@ -69,8 +75,19 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
   ],
   // The Leyline extension: guide syncs only.
   extension: ["GET /api/health", "POST /api/guides/sync"],
-  // The cookie-free planner on the VM.
-  planner: ["GET /api/health", ...CALCULATOR_ROUTES],
+  // The cookie-free planner on the VM: plans from the latest collection (never
+  // writes one) and pushes the plan. No ticks: the Notion copy stays on the PC.
+  planner: [
+    "GET /api/health",
+    "GET /api/account-data/latest",
+    "GET /api/settings",
+    "GET /api/meta.json",
+    "GET /api/guides/matches",
+    "POST /api/ingest",
+    "POST /api/plan/claim",
+    "POST /api/plan/runs/:runId/finish",
+    ...CALCULATOR_ROUTES,
+  ],
 };
 
 function matchesPattern(pattern: string, method: string, path: string): boolean {
