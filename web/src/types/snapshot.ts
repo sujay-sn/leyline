@@ -815,6 +815,14 @@ export interface PlanRun {
   message: string | null;
 }
 
+/** GET /api/plan/lock: the teams the newest plan was building, kept until both are built. */
+export interface PlanLockResponse {
+  /** When that plan was made; null when there's no plan yet (or on the demo). */
+  generated_at: string | null;
+  /** Its active teams that are being built, as the plan had them. */
+  teams: TeamSnapshot[];
+}
+
 /** GET /api/plan/status: what the Re-plan and Refresh buttons need to know. */
 export interface PlanStatusResponse {
   read_only: boolean;

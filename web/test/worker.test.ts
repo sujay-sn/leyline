@@ -18,6 +18,7 @@ import type {
   MetaDataV1,
   MetaIngestResponse,
   MetaResponse,
+  PlanLockResponse,
   SettingsImportResponse,
   SettingsResponse,
   SnapshotV1,
@@ -1287,6 +1288,44 @@ describe("Worker API, D1 & R2 integration", () => {
     expect(validReadBody.version).toBe("2026.12.06-test");
   });
 
+  it("GET /api/plan/lock lists the teams the newest plan was building", async () => {
+    const lock = async (host = "http://localhost", token: string | null = VALID_TOKEN) =>
+      SELF.fetch(`${host}/api/plan/lock`, { headers: token ? authHeaders(token) : {} });
+
+    expect((await lock("http://localhost", null)).status).toBe(401);
+    expect(await (await lock()).json()).toEqual({ generated_at: null, teams: [] });
+
+    const [first, second, third] = DEMO_SNAPSHOT.teams;
+    const older = makeSnapshot({
+      generated_at: "2026-12-06T10:00:00+00:00",
+      teams: [{ ...first, active: true, state: "building" }],
+    });
+    const newest = makeSnapshot({
+      teams: [
+        { ...first, active: true, state: "building" },
+        { ...second, active: true, state: "satisfied" },
+        { ...third, active: false, state: "bench" },
+      ],
+    });
+    for (const snapshot of [older, newest]) {
+      const res = await SELF.fetch("http://localhost/api/ingest", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify(snapshot),
+      });
+      expect(res.status).toBe(201);
+    }
+
+    const body = (await (await lock()).json()) as PlanLockResponse;
+    expect(body.generated_at).toBe(newest.generated_at);
+    // Only active teams being built: not the satisfied one, not the bench.
+    expect(body.teams.map((t) => t.key)).toEqual([first.key]);
+    expect(body.teams[0].slots).toEqual(first.slots);
+
+    const demo = (await (await lock("http://demo.example.com")).json()) as PlanLockResponse;
+    expect(demo).toEqual({ generated_at: null, teams: [] });
+  });
+
   it("stores, lists and clears daily ticks per server day", async () => {
     const put = (body: unknown) =>
       SELF.fetch("http://localhost/api/ticks", {
@@ -1877,6 +1916,7 @@ describe("Worker API, D1 & R2 integration", () => {
       "/api/account-data/latest": { headers: authHeaders() },
       "/api/account-data/refresh": { headers: authHeaders() },
       "/api/plan/status": {},
+      "/api/plan/lock": { headers: authHeaders() },
       "/api/sources/:name": { headers: authHeaders() },
     };
 

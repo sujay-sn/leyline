@@ -61,6 +61,7 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "POST /api/account-data",
     "GET /api/account-data/latest",
     "GET /api/account-data/refresh",
+    "GET /api/plan/lock",
     ...CALCULATOR_ROUTES,
   ],
   // n8n: uploads meta.json and guides.json, reads videos for guide matching, and
@@ -86,6 +87,7 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/meta.json",
     "GET /api/guides/matches",
     "POST /api/ingest",
+    "GET /api/plan/lock",
     "POST /api/plan/claim",
     "POST /api/plan/runs/:runId/finish",
     ...CALCULATOR_ROUTES,

@@ -13,6 +13,7 @@ import type {
   MetaDataV1,
   MetaIngestResponse,
   MetaResponse,
+  PlanLockResponse,
   PlanRun,
   PlanStatusResponse,
   SettingsImportResponse,
@@ -850,6 +851,20 @@ app.post("/api/plan/runs", async (c) => {
 
 app.get("/api/plan/status", async (c) => {
   const body: PlanStatusResponse = isDemoHost(c) ? DEMO_PLAN_STATUS : await readPlanStatus(c.env.DB);
+  return c.json(body, 200);
+});
+
+// For the planner and gplanner on the PC: the teams the newest plan was building.
+// Auto-pilot keeps them until both are built, so they don't change with every meta.
+app.get("/api/plan/lock", requireBearerAuth, async (c) => {
+  const latestRow = isDemoHost(c) ? null : await getLatestSnapshotRow(c.env.DB);
+  const snapshot = latestRow ? await resolveSnapshotFromRow(latestRow, c.env.BUCKET, true) : null;
+  const body: PlanLockResponse = {
+    generated_at: snapshot?.generated_at ?? null,
+    teams: (snapshot?.teams ?? []).filter(
+      (team) => team.active && (team.state ?? "building") === "building",
+    ),
+  };
   return c.json(body, 200);
 });
 
