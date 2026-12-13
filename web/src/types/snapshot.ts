@@ -14,6 +14,11 @@ export interface DailyNotesSnapshot {
   realm_currency: number;
   max_realm_currency: number;
   transformer_ready_in_seconds: number | null;
+  /**
+   * When HoYoLAB's numbers were read (ISO UTC). A run ticked after this hasn't reached
+   * current_resin yet, so the app subtracts it. Absent in older snapshots.
+   */
+  read_at_utc?: string | null;
 }
 
 export interface ResinBudgetSnapshot {
@@ -706,6 +711,8 @@ export interface ApiErrorResponse {
 export interface TicksResponse {
   day: string;
   done: string[];
+  /** When each task was ticked (ISO UTC), by key. Absent from older Workers. */
+  done_at?: Record<string, string>;
   read_only: boolean;
 }
 
@@ -813,6 +820,14 @@ export interface PlanRun {
   lease_until: string | null;
   finished_at: string | null;
   message: string | null;
+}
+
+/** GET /api/plan/lock: the teams the newest plan was building, kept until both are built. */
+export interface PlanLockResponse {
+  /** When that plan was made; null when there's no plan yet (or on the demo). */
+  generated_at: string | null;
+  /** Its active teams that are being built, as the plan had them. */
+  teams: TeamSnapshot[];
 }
 
 /** GET /api/plan/status: what the Re-plan and Refresh buttons need to know. */

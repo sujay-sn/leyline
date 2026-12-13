@@ -66,7 +66,7 @@ from gplanner.planner.inputs import (
     satisfied_teams_from_settings,
 )
 from gplanner.planner.needs import cost_request
-from gplanner.planner.recommend import RecommendationPlan
+from gplanner.planner.recommend import RecommendationPlan, with_member_keys
 from gplanner.planner.recommend import recommend as build_recommendations
 from gplanner.planner.snapshot import build_snapshot
 from gplanner.web import (
@@ -81,6 +81,7 @@ from gplanner.web import (
 from gplanner.web import guides as web_guides
 from gplanner.web import settings as web_settings
 from gplanner.web.account import push_account_data
+from gplanner.web.lock import fetch_locked_teams
 from gplanner.web.queue import claim_plan_run, finish_plan_run, refresh_requested
 from gplanner.web.relay import CalculatorRelay, fetch_account_data, relay_costs
 
@@ -894,6 +895,10 @@ async def _run(
     for item in app.notes:
         print(f"note: {item}")
     warn(app.warnings, on_plan=True)
+    locked_teams, lock_warnings = await fetch_locked_teams(settings)
+    if locked_teams:
+        print(f"Last plan was building: {', '.join(t.name for t in locked_teams)}.")
+    warn(lock_warnings, on_plan=True)
 
     # Recommend
     _section("recommend")
@@ -908,6 +913,10 @@ async def _run(
         meta_result = MetaResult(None, None, (f"Meta: {exc}",))
     meta_data = meta_result.data
     print(_meta_line(meta_result))
+    if meta_data is not None:
+        meta_data, merged = with_member_keys(meta_data)
+        for item in merged:
+            print(f"note: {item}")
     if meta_data is None:
         configured = (
             settings.meta_file is not None
@@ -932,6 +941,7 @@ async def _run(
             forced_active_team_keys=forced_active,
             forced_inactive_team_keys=forced_benched,
             satisfied_team_keys=satisfied_teams_from_settings(app.data),
+            locked_teams=locked_teams,
         )
         active = [team.name for team in rec_plan.teams if team.active]
         active_text = ", ".join(active) if active else "none"
@@ -1001,8 +1011,11 @@ async def _run(
     _section("plan")
     page_warnings = [*result.failures, *plan_warnings]
     daily_notes: DailyNotes | None = None
+    # When HoYoLAB gave these numbers: runs ticked in the app after it come off the counter.
+    notes_read_at: datetime.datetime | None = None
     if collection is not None and collection.notes is not None:
         collected_at = datetime.datetime.fromisoformat(collection.collected_at)
+        notes_read_at = collected_at
         collected_day = datetime.date.fromisoformat(collection.server_day)
         today = clock.server_day(now)
         daily_notes = notes_as_of(
@@ -1014,6 +1027,7 @@ async def _run(
     if hoyolab is not None and not result.cookies_expired:
         try:
             daily_notes = await hoyolab.fetch_notes()
+            notes_read_at = clock.now_utc(now)
         except HoyolabAuthError as exc:
             result.cookies_expired = True
             page_warnings.append(str(exc))
@@ -1081,6 +1095,7 @@ async def _run(
             exploration=exploration,
             exploration_changes=explored_changes,
             guides=guides_data,
+            notes_read_at=notes_read_at,
         )
         await _publish(settings, result, payload, dry_run=dry_run, no_ingest=no_ingest)
     if exploration is not None and not dry_run:
@@ -1209,15 +1224,18 @@ async def _current_targets(
         warnings.append(f"Ambr: {exc}")
     plan: RecommendationPlan | None = None
     if meta_result.data is not None:
+        locked_teams, lock_warnings = await fetch_locked_teams(settings)
+        warnings.extend(lock_warnings)
         manual, forced_active, forced_benched = overrides_from_settings(app.data)
         plan = build_recommendations(
             characters,
-            meta_result.data,
+            with_member_keys(meta_result.data)[0],
             ambr_data=ambr_data,
             manual_overrides=manual,
             forced_active_team_keys=forced_active,
             forced_inactive_team_keys=forced_benched,
             satisfied_team_keys=satisfied_teams_from_settings(app.data),
+            locked_teams=locked_teams,
         )
     else:
         warnings.extend(meta_result.warnings)

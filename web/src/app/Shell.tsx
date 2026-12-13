@@ -11,6 +11,7 @@ import { NavLink, Outlet, ScrollRestoration, useLocation } from "react-router";
 import type { CharacterEntrySnapshot } from "../types/snapshot.ts";
 import { useSignedOut } from "../lib/api.ts";
 import { characterArt, focusCharacter } from "../lib/derive.ts";
+import { resinSpendsSinceReading } from "../lib/ticks.ts";
 import { computeResinTracker, computeServerResetCountdown } from "../lib/time.ts";
 import { Img, elementVar } from "../components/Art.tsx";
 import { Icon } from "../components/Icon.tsx";
@@ -69,7 +70,7 @@ const NAV = [
 ] as const;
 
 function NavStatus() {
-  const { snapshot, isDemo, sessionStartMs } = usePlanner();
+  const { snapshot, isDemo, sessionStartMs, ticks } = usePlanner();
   const now = useNow(1000);
   if (!snapshot) return null;
   const mode = isDemo ? "demo" : "live";
@@ -86,6 +87,7 @@ function NavStatus() {
     mode,
     nowMs: now,
     sessionStartMs,
+    spends: resinSpendsSinceReading(snapshot, ticks),
   });
   return (
     <div className="nav-status">
@@ -193,8 +195,10 @@ export function Shell({ children }: { children?: ReactNode }) {
         </p>
       ) : null}
       <main className="page">
-        <SignedOutBanner />
-        <PlanBar />
+        <div className="page-bars">
+          <SignedOutBanner />
+          <PlanBar />
+        </div>
         {children ?? <Outlet />}
       </main>
       <TabBar />

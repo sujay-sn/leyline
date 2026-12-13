@@ -6,12 +6,13 @@ in memory. Zero network calls, zero filesystem or env reads, zero Notion imports
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from gplanner.meta.schema import (
@@ -19,6 +20,7 @@ from gplanner.meta.schema import (
     MetaCharacter,
     MetaData,
     MetaTeam,
+    MetaTeamSlot,
     MetaWeapon,
 )
 from gplanner.models import (
@@ -246,6 +248,58 @@ def _is_snapshot_traveler(char: CharacterSnapshot) -> bool:
 def _canonical_char_name(name: str) -> str:
     folded = _norm(name)
     return _CHARACTER_ALIASES.get(folded, folded)
+
+
+_KEY_PART_RE = re.compile(r"[^a-z0-9]+")
+MAX_TEAM_KEY_LENGTH = 64
+
+
+def _key_part(text: str) -> str:
+    return _KEY_PART_RE.sub("-", _canonical_char_name(text)).strip("-") or "x"
+
+
+def team_key_from_members(slots: Sequence[MetaTeamSlot], mode: str) -> str:
+    """A team's key from who is in it: the carry, then the other three alphabetically.
+
+    The community gives the same four characters several names, and the weekly meta's
+    keys changed with them, which left pins and benches pointing at teams that no longer
+    existed. The same four characters in the same mode now always get the same key. A
+    mode other than Spiral Abyss is added at the end.
+    """
+    if not slots:
+        return "x"
+    carry = next((s for s in slots if s.role == "On-Field DPS"), slots[0])
+    others = sorted(_key_part(s.character) for s in slots if s is not carry)
+    parts = [_key_part(carry.character), *others]
+    if mode and mode != "abyss":
+        parts.append(_key_part(mode))
+    key = "-".join(parts)
+    if len(key) <= MAX_TEAM_KEY_LENGTH:
+        return key
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:10]
+    return f"{parts[0][: MAX_TEAM_KEY_LENGTH - 11].rstrip('-')}-{digest}"
+
+
+def with_member_keys(meta: MetaData) -> tuple[MetaData, tuple[str, ...]]:
+    """``meta`` with every team keyed by its members (``team_key_from_members``).
+
+    Two teams with the same four characters in the same mode are one team under two
+    names: the better-ranked one is kept. Returns the notes saying which were merged.
+    """
+    kept: dict[str, tuple[int, MetaTeam]] = {}
+    notes: list[str] = []
+    by_rank = sorted(enumerate(meta.teams), key=lambda it: (it[1].rank, it[1].key))
+    for index, team in by_rank:
+        key = team_key_from_members(team.slots, team.mode)
+        if key in kept:
+            notes.append(
+                f"{team.name} has the same four characters as {kept[key][1].name}: "
+                "kept as one team."
+            )
+            continue
+        kept[key] = (index, replace(team, key=key))
+    teams = tuple(team for _, team in sorted(kept.values(), key=lambda it: it[0]))
+    return replace(meta, teams=teams), tuple(notes)
 
 
 def _match_unique_suffix(query: str, candidates: Iterable[tuple[str, object]]) -> object | None:
@@ -1280,12 +1334,18 @@ def recommend(
     forced_active_team_keys: AbstractSet[str] = frozenset(),
     forced_inactive_team_keys: AbstractSet[str] = frozenset(),
     satisfied_team_keys: AbstractSet[str] = frozenset(),
+    locked_teams: Sequence[MetaTeam] = (),
 ) -> RecommendationPlan:
     """Match ``meta`` against ``roster`` and run progressive 2 -> 3 auto-pilot.
 
     A satisfied team is good enough for now: it isn't built, doesn't take one of the
     building slots, and keeps its characters to itself, so no other team may use them.
     Satisfied wins over a pin.
+
+    ``locked_teams`` are the teams the last plan was building. With no pins, auto-pilot
+    keeps them until both are built, even when the meta reshuffles: a team that changes
+    every week never gets finished. A benched or satisfied team leaves the lock, and a
+    locked team the meta no longer lists is still kept, as the last plan had it.
     """
     ordered_roster = sorted(roster, key=lambda c: (c.name.casefold(), c.hoyo_id))
     roster_by_id: dict[int, CharacterSnapshot] = {char.hoyo_id: char for char in ordered_roster}
@@ -1371,6 +1431,36 @@ def recommend(
             selected_keys.add(cand.team.key)
             used_hoyo_ids.update(cand.member_hoyo_ids)
 
+    held_names: list[str] = []
+    if len(initial_selected) == 0 and locked_teams:
+        meta_by_key = {t.key: t for t in meta.teams}
+        held: list[_CandidateTeam] = []
+        held_ids: set[int] = set(frozen_locked)
+        for locked in locked_teams[:ABYSS_TEAM_SLOTS]:
+            if locked.key in blocked_keys:
+                continue
+            cand = _build_team(meta_by_key.get(locked.key, locked), excluded_ids=held_ids)
+            if (
+                cand is None
+                or cand.effective_owned != 4
+                or cand.missing_required
+                or not held_ids.isdisjoint(cand.member_hoyo_ids)
+            ):
+                continue
+            held.append(cand)
+            held_ids.update(cand.member_hoyo_ids)
+        # Once both are built the lock is done, and auto-pilot picks afresh.
+        if held and not (len(held) == ABYSS_TEAM_SLOTS and all(c.is_ready for c in held)):
+            known = {c.team.key for c in candidates}
+            for cand in held:
+                if cand.team.key not in known:
+                    candidates.append(cand)
+                initial_selected.append(cand)
+                selected_keys.add(cand.team.key)
+                used_hoyo_ids.update(cand.member_hoyo_ids)
+                held_names.append(cand.team.name)
+            candidates.sort(key=_rank_key)
+
     # When picking both Abyss teams without forced pins, optimize the pair jointly
     # while allowing dynamic substitute fallback on shared flex supports.
     if len(initial_selected) == 0:
@@ -1442,6 +1532,11 @@ def recommend(
     final_selected = list(initial_selected)
     expanded_to_three = False
     plan_notes: list[str] = []
+    if held_names:
+        plan_notes.append(
+            f"Kept {' and '.join(held_names)} from the last plan: auto-pilot keeps its "
+            "teams until both are built."
+        )
 
     if len(initial_selected) == ABYSS_TEAM_SLOTS and all(t.is_ready for t in initial_selected):
         phase2_pool: list[_CandidateTeam] = []

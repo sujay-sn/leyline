@@ -13,6 +13,7 @@ import type {
   MetaDataV1,
   MetaIngestResponse,
   MetaResponse,
+  PlanLockResponse,
   PlanRun,
   PlanStatusResponse,
   SettingsImportResponse,
@@ -110,7 +111,7 @@ import {
 } from "./settings.ts";
 import {
   isValidServerDay,
-  listTicks,
+  listTickTimes,
   MAX_TICK_BODY_BYTES,
   validateTickUpdate,
   writeTick,
@@ -611,19 +612,22 @@ app.get("/api/ticks", async (c) => {
     return c.json({ error: "day must be a valid YYYY-MM-DD server day" }, 400);
   }
   if (isDemoHost(c)) {
-    const body: TicksResponse = { day, done: [], read_only: true };
+    const body: TicksResponse = { day, done: [], done_at: {}, read_only: true };
     return c.json(body, 200);
   }
-  const body: TicksResponse = { day, done: await listTicks(c.env.DB, day), read_only: false };
+  const times = await listTickTimes(c.env.DB, day);
+  const body: TicksResponse = { day, done: Object.keys(times), done_at: times, read_only: false };
   return c.json(body, 200);
 });
 
 app.put("/api/ticks", async (c) => {
   const update = validateTickUpdate(await readBoundedJsonBody(c.req.raw, MAX_TICK_BODY_BYTES));
   await writeTick(c.env.DB, update);
+  const times = await listTickTimes(c.env.DB, update.day);
   const body: TicksResponse = {
     day: update.day,
-    done: await listTicks(c.env.DB, update.day),
+    done: Object.keys(times),
+    done_at: times,
     read_only: false,
   };
   return c.json(body, 200);
@@ -850,6 +854,20 @@ app.post("/api/plan/runs", async (c) => {
 
 app.get("/api/plan/status", async (c) => {
   const body: PlanStatusResponse = isDemoHost(c) ? DEMO_PLAN_STATUS : await readPlanStatus(c.env.DB);
+  return c.json(body, 200);
+});
+
+// For the planner and gplanner on the PC: the teams the newest plan was building.
+// Auto-pilot keeps them until both are built, so they don't change with every meta.
+app.get("/api/plan/lock", requireBearerAuth, async (c) => {
+  const latestRow = isDemoHost(c) ? null : await getLatestSnapshotRow(c.env.DB);
+  const snapshot = latestRow ? await resolveSnapshotFromRow(latestRow, c.env.BUCKET, true) : null;
+  const body: PlanLockResponse = {
+    generated_at: snapshot?.generated_at ?? null,
+    teams: (snapshot?.teams ?? []).filter(
+      (team) => team.active && (team.state ?? "building") === "building",
+    ),
+  };
   return c.json(body, 200);
 });
 

@@ -2452,3 +2452,110 @@ def test_a_team_without_usage_never_outscores_a_measured_team_ranked_ahead() -> 
     # With no measured team ahead, rank alone decides, as before.
     alone = _team("alone", ("A", "B", "C", "D"), rank=3, usage_pct=None)
     assert _usage_score(alone, (alone,)) == pytest.approx(11.0 - 0.35 * 2)
+
+
+def test_teams_are_keyed_by_their_members_not_their_names() -> None:
+    from gplanner.meta.schema import TEAM_KEY_RE
+    from gplanner.planner.recommend import team_key_from_members, with_member_keys
+
+    # The same four characters under two community names, members in another order.
+    accessible = _team(
+        "skirk-accessible-freeze",
+        ("Skirk", "Escoffier", "Mona", "Furina"),
+        rank=4,
+        roles=("On-Field DPS", "Support", "Sub-DPS", "Sub-DPS"),
+    )
+    renamed = _team(
+        "skirk-escoffier-freeze-accessible",
+        ("Furina", "Skirk", "Mona", "Escoffier"),
+        rank=9,
+        roles=("Sub-DPS", "On-Field DPS", "Sub-DPS", "Support"),
+    )
+    stygian = _team("stygian-skirk", ("Skirk", "Escoffier", "Mona", "Furina"), mode="stygian")
+    assert team_key_from_members(accessible.slots, "abyss") == "skirk-escoffier-furina-mona"
+    assert team_key_from_members(renamed.slots, "abyss") == "skirk-escoffier-furina-mona"
+    assert team_key_from_members(stygian.slots, "stygian") == "skirk-escoffier-furina-mona-stygian"
+    # Aliases count as the same character.
+    alias = _team("x", ("Neuvillette", "Fischl", "Kazuha", "Zhongli"))
+    full = _team("y", ("Neuvillette", "Fischl", "Kaedehara Kazuha", "Zhongli"))
+    assert team_key_from_members(alias.slots, "abyss") == team_key_from_members(full.slots, "abyss")
+    # Long names still give a valid key, the same every time.
+    long = _team(
+        "z", ("Raiden Shogun", "Kaedehara Kazuha", "Sangonomiya Kokomi", "Yumemizuki Mizuki")
+    )
+    long_key = team_key_from_members(long.slots, "theater")
+    assert TEAM_KEY_RE.fullmatch(long_key)
+    assert long_key.startswith("raiden-shogun-")
+    assert long_key == team_key_from_members(long.slots, "theater")
+
+    meta, notes = with_member_keys(_meta((), (renamed, accessible, stygian)))
+    assert [t.key for t in meta.teams] == [
+        "skirk-escoffier-furina-mona",
+        "skirk-escoffier-furina-mona-stygian",
+    ]
+    # The better-ranked name is kept, in the meta's own order.
+    assert meta.teams[0].name == "Team skirk-accessible-freeze"
+    assert notes == (
+        "Team skirk-escoffier-freeze-accessible has the same four characters as "
+        "Team skirk-accessible-freeze: kept as one team.",
+    )
+
+
+def _lock_fixture(*, built: tuple[int, ...] = ()) -> tuple[tuple[CharacterSnapshot, ...], MetaData]:
+    """Twelve characters in three teams; the ones in ``built`` are fully built."""
+    roster = tuple(
+        _snapshot(9970 + i, f"S{i}")
+        if 9970 + i in built
+        else _snapshot(9970 + i, f"S{i}", level=70, weapon_level=70, talents=Talents(1, 6, 6))
+        for i in range(1, 13)
+    )
+    meta_chars = tuple(_meta_char(f"S{i}", hoyo_id=9970 + i) for i in range(1, 13))
+    teams = (
+        _team("team-a", ("S1", "S2", "S3", "S4"), rank=1, usage_pct=50.0),
+        _team("team-b", ("S5", "S6", "S7", "S8"), rank=2, usage_pct=40.0),
+        _team("team-c", ("S9", "S10", "S11", "S12"), rank=3, usage_pct=30.0),
+    )
+    return roster, _meta(meta_chars, teams)
+
+
+def test_locked_teams_stay_until_both_are_built() -> None:
+    roster, meta = _lock_fixture()
+    team_b, team_c = meta.teams[1], meta.teams[2]
+    assert set(recommend(roster, meta).active_team_keys) == {"team-a", "team-b"}
+
+    # The last plan was building b and c: they stay, though a now scores higher.
+    plan = recommend(roster, meta, locked_teams=(team_b, team_c))
+    assert set(plan.active_team_keys) == {"team-b", "team-c"}
+    assert any("Kept Team team-b and Team team-c from the last plan" in n for n in plan.notes)
+
+    # A pin still wins over the lock.
+    pinned = recommend(
+        roster, meta, forced_active_team_keys=frozenset({"team-a"}), locked_teams=(team_b, team_c)
+    )
+    assert "team-a" in pinned.active_team_keys
+
+    # Benching a locked team takes it out; the other stays and auto-pilot fills the slot.
+    benched = recommend(
+        roster,
+        meta,
+        forced_inactive_team_keys=frozenset({"team-c"}),
+        locked_teams=(team_b, team_c),
+    )
+    assert set(benched.active_team_keys) == {"team-a", "team-b"}
+
+
+def test_the_lock_ends_once_both_teams_are_built() -> None:
+    built = tuple(9970 + i for i in range(5, 13))
+    roster, meta = _lock_fixture(built=built)
+    plan = recommend(roster, meta, locked_teams=(meta.teams[1], meta.teams[2]))
+    assert not any("from the last plan" in n for n in plan.notes)
+    by_key = {t.key: t for t in plan.teams}
+    assert by_key["team-b"].is_ready and by_key["team-c"].is_ready
+
+
+def test_a_locked_team_the_meta_dropped_is_kept() -> None:
+    roster, meta = _lock_fixture()
+    gone = _team("team-gone", ("S12", "S9", "S10", "S11"), rank=99, usage_pct=None)
+    plan = recommend(roster, meta, locked_teams=(meta.teams[1], gone))
+    assert set(plan.active_team_keys) == {"team-b", "team-gone"}
+    assert any(t.key == "team-gone" and t.active for t in plan.teams)

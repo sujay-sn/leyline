@@ -137,6 +137,49 @@ describe("time helpers", () => {
     expect(after5s?.formattedHms).toBe("08:15:55");
   });
 
+  it("takes ticked runs off the resin counter at the time they were ticked", () => {
+    const generatedAt = "2026-12-06T09:00:00+00:00";
+    const at = (iso: string) => Date.parse(iso);
+    const live = (nowIso: string, spends: { atMs: number; resin: number }[]) =>
+      computeResinTracker({
+        notes: SAMPLE_NOTES,
+        generatedAt,
+        localTz: "UTC",
+        mode: "live",
+        nowMs: at(nowIso),
+        sessionStartMs: 0,
+        spends,
+      });
+
+    // 138 at 09:00, +2 by 09:16, then a 40-resin run: 100, and the refill moves 40 ticks later.
+    const afterRun = live("2026-12-06T09:16:00+00:00", [
+      { atMs: at("2026-12-06T09:16:00+00:00"), resin: 40 },
+    ]);
+    expect(afterRun?.currentResin).toBe(100);
+    expect(afterRun?.remainingSeconds).toBe(100 * 480);
+
+    // Full since 17:16; a run at 20:00 starts from 200, not from what the cap threw away.
+    const fromFull = live("2026-12-06T20:00:00+00:00", [
+      { atMs: at("2026-12-06T20:00:00+00:00"), resin: 40 },
+    ]);
+    expect(fromFull?.currentResin).toBe(160);
+    expect(fromFull?.isFull).toBe(false);
+    expect(fromFull?.remainingSeconds).toBe(40 * 480);
+
+    // Resin keeps coming back after the run. The timer stood still at the cap and restarts
+    // at the run, so an hour later it's 7 more (20:08 ... 20:56), not 8.
+    const anHourOn = live("2026-12-06T21:00:00+00:00", [
+      { atMs: at("2026-12-06T20:00:00+00:00"), resin: 40 },
+    ]);
+    expect(anHourOn?.currentResin).toBe(167);
+
+    // A run ticked before this plan was made counts from the plan, and never below zero.
+    const early = live("2026-12-06T09:00:00+00:00", [
+      { atMs: at("2026-12-06T08:00:00+00:00"), resin: 160 },
+    ]);
+    expect(early?.currentResin).toBe(0);
+  });
+
   it("returns null when notes is null", () => {
     expect(
       computeResinTracker({

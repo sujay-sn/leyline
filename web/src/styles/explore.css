@@ -20,6 +20,31 @@ html:has(.explore) {
 }
 
 /*
+ * The Re-plan bar (and the signed-out banner) sit above every page. Here they would push the
+ * stage down, and its art would no longer reach up behind the nav, leaving a blank band at
+ * the top. So they float over the art instead, where they sit on every other page.
+ */
+.page:has(.stage) > .page-bars {
+  position: absolute;
+  z-index: 2;
+  inset-block-start: calc(var(--nav-h) + 48px);
+  inset-inline: 0;
+  margin-inline: auto;
+  inline-size: min(var(--page-max), calc(100% - 2 * var(--gutter)));
+}
+
+@media (max-width: 759px) {
+  .page:has(.stage) > .page-bars {
+    inset-block-start: max(20px, env(safe-area-inset-top, 0px));
+  }
+}
+
+/* With a bar showing, the stage's words start below it, even in a short window. */
+.page:has(> .page-bars > *) .stage {
+  padding-block-start: calc(var(--page-top) + var(--s-6) + 4.5rem);
+}
+
+/*
  * Full-bleed: the stage breaks out of the page column to the screen's edges and fills the
  * window's height, running up behind the floating nav. Its content still lines up with
  * the page column, and its foot fades into the page.

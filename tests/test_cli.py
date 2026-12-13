@@ -18,6 +18,7 @@ from gplanner.hoyolab.client import HoyolabAuthError, HoyolabCaptchaError, Hoyol
 from gplanner.hoyolab.map import MapError
 from gplanner.meta import client as meta_client
 from gplanner.meta.client import MetaError
+from gplanner.meta.schema import parse_meta
 from gplanner.models import (
     AppSettings,
     AreaProgress,
@@ -39,6 +40,7 @@ from gplanner.models import (
     WeaponSnapshot,
 )
 from gplanner.notion.props import decode
+from gplanner.planner.recommend import team_key_from_members
 from gplanner.web import IngestResult, SettingsResult, WebIngestError
 
 ROOT = Path(__file__).parent.parent
@@ -363,6 +365,7 @@ def run_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
         "app": BUILD_FIXTURE_A,
         "settings_source": "fetched",
         "settings_warnings": (),
+        "locked": (),
         "calls": [],
         "calculator": calculator,
         "snapshot_file": tmp_path / "out" / "snapshot.json",
@@ -395,6 +398,9 @@ def run_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
         state["calls"].append("settings")
         return SettingsResult(state["app"], state["settings_source"], state["settings_warnings"])
 
+    async def fake_fetch_locked_teams(settings: Settings, **_: Any) -> Any:
+        return state["locked"], ()
+
     def no_notion(settings: Settings) -> Any:
         raise AssertionError("run must not talk to Notion")
 
@@ -405,6 +411,7 @@ def run_workspace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, 
         cli.HoyolabClient, "from_settings", classmethod(lambda cls, s: Everything())
     )
     monkeypatch.setattr(cli, "fetch_settings", fake_fetch_settings)
+    monkeypatch.setattr(cli, "fetch_locked_teams", fake_fetch_locked_teams)
     monkeypatch.setattr(cli, "make_client", no_notion)
     monkeypatch.setattr(cli.notion_mirror, "make_client", no_notion)
     monkeypatch.setattr(cli, "MapApi", FakeMapApi)
@@ -914,7 +921,13 @@ def test_run_matches_the_recorded_notion_based_run(
         ),
         key=lambda t: t["key"],
     )
-    assert teams == recorded["teams"]
+    # The recording has the meta's own team keys; teams are now keyed by their members.
+    meta = parse_meta(json.loads(META_FIXTURE.read_text(encoding="utf-8")))
+    member_key = {t.key: team_key_from_members(t.slots, t.mode) for t in meta.teams}
+    recorded_teams = sorted(
+        ({**t, "key": member_key[t["key"]]} for t in recorded["teams"]), key=lambda t: t["key"]
+    )
+    assert teams == recorded_teams
 
     needs = sorted(
         (
@@ -960,7 +973,9 @@ def test_run_honours_manual_builds_and_team_pins_from_the_app(
             # Not overridden: these values are ignored.
             CharacterSetting(10000025, building=False, priority=9),
         ),
-        teams=(TeamSetting("nahida-hyperbloom", manual_override=True, active=False),),
+        teams=(
+            TeamSetting("nahida-furina-kuki-shinobu-xingqiu", manual_override=True, active=False),
+        ),
     )
     assert cli.main(["run", "--no-log"]) == cli.EXIT_OK
     assert "Active teams: none." in capsys.readouterr().out

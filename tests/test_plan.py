@@ -123,6 +123,8 @@ def test_plan_uses_the_collection_and_prices_through_the_relay(
     assert any("are estimated" in w for w in snap["warnings"])
     # An hour after collection, resin has moved on: 120 + 7 regained.
     assert snap["notes"]["current_resin"] == 127
+    # The app takes off runs ticked after the resin was read, at collection time.
+    assert snap["notes"]["read_at_utc"] == "2026-11-26T18:00:00+00:00"
 
     # Inventory read for exactly these targets: no estimate.
     assert plan(_collection(state, inventory_for=tuple(asked)), tmp_path) == cli.EXIT_OK
