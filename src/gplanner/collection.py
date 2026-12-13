@@ -28,6 +28,9 @@ from gplanner.models import (
 
 SCHEMA_VERSION = 1
 
+# One resin comes back every 8 minutes.
+RESIN_SECONDS = 8 * 60
+
 
 class CollectionError(Exception):
     """A collection doesn't match the format. The message names the field."""
@@ -69,6 +72,36 @@ class Collection:
         if self.owned is None:
             return None
         return {m.item_id: m.covered for m in self.owned}
+
+
+def notes_as_of(
+    notes: DailyNotes, elapsed_seconds: int, *, new_day: bool, new_week: bool
+) -> DailyNotes:
+    """Real-Time Notes as they'd read ``elapsed_seconds`` after they were collected.
+
+    Resin and the Parametric Transformer move on with time. After a server reset,
+    commissions start over, and on a Monday reset so do the weekly boss discounts.
+    Expeditions and the teapot can't be worked out, so they stay as collected.
+    """
+    elapsed = max(elapsed_seconds, 0)
+    full_in = max(notes.resin_full_in_seconds - elapsed, 0)
+    resin = notes.max_resin - -(
+        -full_in // RESIN_SECONDS
+    )  # ceil: a partly regained one isn't there
+    transformer = notes.transformer_ready_in_seconds
+    changes: dict[str, Any] = {
+        "current_resin": max(notes.current_resin, min(resin, notes.max_resin)),
+        "resin_full_in_seconds": full_in,
+        "transformer_ready_in_seconds": None
+        if transformer is None
+        else max(transformer - elapsed, 0),
+    }
+    if new_day:
+        changes["completed_commissions"] = 0
+        changes["commission_reward_claimed"] = False
+    if new_week:
+        changes["weekly_discounts_left"] = notes.max_weekly_discounts
+    return dataclasses.replace(notes, **changes)
 
 
 # JSON

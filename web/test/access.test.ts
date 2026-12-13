@@ -202,8 +202,12 @@ describe("Access JWT check", () => {
     expect((await call("/api/account-data", { method: "POST", jwt: await service(PC), bearer: INGEST_TOKEN, body: {} })).status).toBe(
       400,
     );
-    expect((await call("/api/ingest", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status).toBe(403);
-    expect((await call("/api/settings", { jwt: planner })).status).toBe(403);
+    // It reads what it plans from and pushes the plan (an empty body is refused past Access).
+    expect((await call("/api/settings", { jwt: planner })).status).toBe(200);
+    expect((await call("/api/ingest", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status).toBe(400);
+    // Nothing the browser or the PC's Notion copy uses.
+    expect((await call("/api/ticks?day=2026-12-06", { jwt: planner })).status).toBe(403);
+    expect((await call("/api/settings", { method: "PUT", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status).toBe(403);
     expect((await call("/api/dashboard", { jwt: planner })).status).toBe(403);
     // Neither a browser login nor the other machines can use the relay.
     expect((await call("/api/calculator/compute", { ...compute, jwt: await login() })).status).toBe(403);

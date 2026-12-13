@@ -71,8 +71,17 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
   ],
   // The Leyline extension: guide syncs only.
   extension: ["GET /api/health", "POST /api/guides/sync"],
-  // The cookie-free planner on the VM: reads the latest collection, never writes one.
-  planner: ["GET /api/health", "GET /api/account-data/latest", ...CALCULATOR_ROUTES],
+  // The cookie-free planner on the VM: plans from the latest collection (never
+  // writes one) and pushes the plan. No ticks: the Notion copy stays on the PC.
+  planner: [
+    "GET /api/health",
+    "GET /api/account-data/latest",
+    "GET /api/settings",
+    "GET /api/meta.json",
+    "GET /api/guides/matches",
+    "POST /api/ingest",
+    ...CALCULATOR_ROUTES,
+  ],
 };
 
 function matchesPattern(pattern: string, method: string, path: string): boolean {
