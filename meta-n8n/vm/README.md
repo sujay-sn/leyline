@@ -91,6 +91,33 @@ sudo docker compose -f meta-n8n/docker-compose.vm.yml up -d --build
 The image bakes in the workflow files, but n8n keeps the workflows it imported in its
 database. When a workflow file changes, import it again (step 6) and check it in the editor.
 
+## The planner
+
+The cookie-free planner (`gplanner plan --serve`) runs next to n8n, in the compose
+file's `planner` profile (DESIGN.md, M11b phase 3 plan). It plans each run queued in the
+app: Re-plan, a new collection from the PC, new meta or guides, and the cron after the
+daily reset. It never holds the HoYoLAB cookies or a Notion token, and refuses to start
+if either is in its env file.
+
+1. In Cloudflare Zero Trust, create a service token named `leyline-planner`, add it to
+   the app's Access policy for service tokens, and pin its client ID to `["planner"]` in
+   `ACCESS_SERVICE_TOKENS` (`web/wrangler.jsonc`), then deploy the Worker.
+2. On the VM, write `/opt/leyline/env/planner.env` from `vm/planner.env.example` (mode
+   600, owned by root) with that token, `WEB_INGEST_TOKEN` and, if the Worker has one,
+   `META_TOKEN`.
+3. Start it:
+
+   ```bash
+   cd /opt/leyline/repo
+   sudo docker compose -f meta-n8n/docker-compose.vm.yml --profile planner up -d --build planner
+   sudo docker compose -f meta-n8n/docker-compose.vm.yml logs -f planner
+   ```
+
+   The log says `== planner serving`, then `== plan run ...` lines as runs come in.
+
+After an update, add `--profile planner` to the `up` command above so the planner is
+rebuilt too.
+
 ## Restarting the VM
 
 Use `sudo reboot` on the VM. Avoid `gcloud compute instances reset`, which cuts the power:
