@@ -195,8 +195,10 @@ export function Shell({ children }: { children?: ReactNode }) {
         </p>
       ) : null}
       <main className="page">
-        <SignedOutBanner />
-        <PlanBar />
+        <div className="page-bars">
+          <SignedOutBanner />
+          <PlanBar />
+        </div>
         {children ?? <Outlet />}
       </main>
       <TabBar />
