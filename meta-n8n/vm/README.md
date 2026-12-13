@@ -90,6 +90,17 @@ sudo docker compose -f meta-n8n/docker-compose.vm.yml up -d --build
 
 The image bakes in the workflow files, but n8n keeps the workflows it imported in its
 database. When a workflow file changes, import it again (step 6) and check it in the editor.
+The files carry no workflow ID, so a plain import adds a second copy: import over the
+existing one by giving the file that workflow's ID, then turn it back on if it was active
+(`n8n update:workflow --id=<id> --active=true`, then restart n8n).
+
+## Sources that refuse Google Cloud
+
+Some of the weekly meta's web sources challenge requests from Google Cloud addresses
+(DESIGN.md section 15, question 19). Game8 serves Cloudflare, so its two pages come
+through the app's source relay: keep `META_SOURCE_RELAY_URL` set in `n8n.env` (see
+`n8n.env.example`). Prydwen challenges Cloudflare too, so the VM's runs go without its two
+pages.
 
 ## The planner
 

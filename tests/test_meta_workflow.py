@@ -315,11 +315,24 @@ def test_weekly_workflow_structure_wiring_and_secret_hygiene() -> None:
     assert not re.search(r"sk-[A-Za-z0-9]{16,}", text)
     assert not re.search(r"Bearer\s+[A-Za-z0-9._-]{16,}", text)
 
-    # The upload sends the Access service token from the environment, once each,
-    # and doesn't follow a redirect to Access's login page.
+    # The app's tokens are read only by the upload and the two Game8 fetches. The fetches
+    # send them only through the source relay, so with no relay set Game8 never sees them.
+    readers: dict[str, list[str]] = {}
+    for node in http_nodes:
+        for header in node["parameters"].get("headerParameters", {}).get("parameters", []):
+            if re.search(r"CF_ACCESS_CLIENT_(ID|SECRET)|META_R2_UPLOAD_TOKEN", header["value"]):
+                readers.setdefault(node["name"], []).append(header["value"])
+    assert set(readers) == {
+        "Upload meta.json to R2",
+        "Fetch Game8 Best Teams",
+        "Fetch Game8 Tier List",
+    }
+    for name in ("Fetch Game8 Best Teams", "Fetch Game8 Tier List"):
+        assert len(readers[name]) == 3
+        assert all(v.startswith("={{ $json.sourceRelayUrl ? ") for v in readers[name]), name
     for token in ("CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"):
         uses = re.findall(rf"\$env(?:\.|\[['\"]){token}", text)
-        assert len(uses) == 1, f"{token} should only be read by the upload's header"
+        assert len(uses) == 3, f"{token} should only be read by the upload and the Game8 fetches"
     upload = next(n for n in nodes if n.get("name") == "Upload meta.json to R2")
     header_names = {h["name"] for h in upload["parameters"]["headerParameters"]["parameters"]}
     assert {"CF-Access-Client-Id", "CF-Access-Client-Secret"} <= header_names
@@ -345,6 +358,68 @@ def test_weekly_workflow_structure_wiring_and_secret_hygiene() -> None:
     by_name = {n["name"]: n for n in nodes}
     assert by_name["Fetch KeqingMains Guides"]["parameters"]["url"] == "={{ $json.url }}"
     assert by_name["Fetch KeqingMains Index"]["parameters"]["url"] == "={{ $json.kqmUrl }}"
+
+
+def test_game8_goes_through_the_source_relay_only_when_one_is_set(tmp_path: Path) -> None:
+    """Game8 challenges Google Cloud, so the VM fetches it through the app; the PC fetches it."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node executable not available")
+
+    workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    by_name = {n["name"]: n for n in workflow["nodes"]}
+    cfg_js = by_name["Config / Context"]["parameters"]["jsCode"]
+    runner_js = """
+const fs = require('fs');
+const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const cfgFn = new Function('$env', data.cfgJs);
+const pick = (env) => {
+  const c = cfgFn(env)[0].json;
+  return {
+    relay: c.sourceRelayUrl,
+    teams: c.game8TeamsFetchUrl,
+    tier: c.game8TierFetchUrl,
+    teamsSource: c.game8TeamsUrl,
+    tierSource: c.game8TierUrl,
+  };
+};
+process.stdout.write(JSON.stringify({
+  direct: pick({}),
+  relay: pick({ META_SOURCE_RELAY_URL: ' https://app.example.com/api/sources/ ' }),
+}));
+"""
+    runner_file = tmp_path / "relay_runner.js"
+    data_file = tmp_path / "relay_data.json"
+    runner_file.write_text(runner_js, encoding="utf-8")
+    data_file.write_text(json.dumps({"cfgJs": cfg_js}), encoding="utf-8")
+    proc = subprocess.run([node, str(runner_file), str(data_file)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    res = json.loads(proc.stdout)
+
+    game8_teams = "https://game8.co/games/Genshin-Impact/archives/301819"
+    game8_tier = "https://game8.co/games/Genshin-Impact/archives/297465"
+    assert res["direct"] == {
+        "relay": "",
+        "teams": game8_teams,
+        "tier": game8_tier,
+        "teamsSource": game8_teams,
+        "tierSource": game8_tier,
+    }
+    # Through the relay the fetch goes to the app, but meta.json still credits Game8.
+    assert res["relay"] == {
+        "relay": "https://app.example.com/api/sources",
+        "teams": "https://app.example.com/api/sources/game8-teams",
+        "tier": "https://app.example.com/api/sources/game8-tier",
+        "teamsSource": game8_teams,
+        "tierSource": game8_tier,
+    }
+    assert (
+        by_name["Fetch Game8 Best Teams"]["parameters"]["url"] == "={{ $json.game8TeamsFetchUrl }}"
+    )
+    assert by_name["Fetch Game8 Tier List"]["parameters"]["url"] == "={{ $json.game8TierFetchUrl }}"
+    for name in ("Fetch Game8 Best Teams", "Fetch Game8 Tier List"):
+        redirect = by_name[name]["parameters"]["options"]["redirect"]["redirect"]
+        assert redirect == {"followRedirects": "={{ !$json.sourceRelayUrl }}"}
 
 
 def test_docker_compose_defines_postgres_and_n8n_services() -> None:

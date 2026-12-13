@@ -63,9 +63,11 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/account-data/refresh",
     ...CALCULATOR_ROUTES,
   ],
-  // n8n: uploads meta.json and guides.json, and reads videos for guide matching.
+  // n8n: uploads meta.json and guides.json, reads videos for guide matching, and
+  // fetches the meta sources that refuse Google Cloud through the source relay.
   n8n: [
     "GET /api/health",
+    "GET /api/sources/:name",
     "POST /api/meta",
     "PUT /api/meta",
     "POST /api/meta/upload",

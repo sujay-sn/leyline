@@ -33,6 +33,7 @@ export default defineConfig(async () => {
         "test/worker.test.ts",
         "test/access.test.ts",
         "test/calculator.test.ts",
+        "test/sources.test.ts",
         "test/account.test.ts",
         "test/plan.test.ts",
       ],

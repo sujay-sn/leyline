@@ -1877,6 +1877,7 @@ describe("Worker API, D1 & R2 integration", () => {
       "/api/account-data/latest": { headers: authHeaders() },
       "/api/account-data/refresh": { headers: authHeaders() },
       "/api/plan/status": {},
+      "/api/sources/:name": { headers: authHeaders() },
     };
 
     async function seedLiveData(): Promise<string[]> {
