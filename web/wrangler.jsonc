@@ -19,7 +19,7 @@
     "DEMO_HOSTS": "genshin-demo.projects.sujaysn.dev",
     "ACCESS_TEAM_DOMAIN": "https://leyline-gate.cloudflareaccess.com",
     "ACCESS_AUD": "09489fe767a7d0ceecbd0c69b442731b211509f3d64acbc3b10d1b3f72426cfc",
-    "ACCESS_SERVICE_TOKENS": "{\"1fc915ab67a7dad06c6aef74d4134530.access\":[\"pc\"],\"6167bd2956b708b39bc1b38d2c8445f7.access\":[\"n8n\"],\"9dbfeb6a409c9be6a341aaa86b110f7c.access\":[\"extension\"]}"
+    "ACCESS_SERVICE_TOKENS": "{\"1fc915ab67a7dad06c6aef74d4134530.access\":[\"pc\"],\"6167bd2956b708b39bc1b38d2c8445f7.access\":[\"n8n\"],\"9dbfeb6a409c9be6a341aaa86b110f7c.access\":[\"extension\"],\"7724535f5fd7c1e9e61da0615ffa7a5c.access\":[\"planner\"]}"
   },
   // Queues a plan for the new server day 5 minutes after the daily reset. The
   // account is on the Asia server, which resets at 04:00 UTC+8 (20:00 UTC).
