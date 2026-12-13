@@ -389,29 +389,6 @@ def test_a_run_that_cant_read_the_collection_fails_cleanly(monkeypatch: pytest.M
     assert asyncio.run(cli._plan_once(Settings(), None)) == (False, "account data: HTTP 404")
 
 
-def test_collect_auto_runs_once_a_day_and_for_a_refresh(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    import datetime as dt
-
-    monkeypatch.setenv("GPLANNER_HOME", str(tmp_path))
-    asked: list[str | None] = [None]
-
-    async def fake_refresh(settings: Any) -> str | None:
-        return asked[0]
-
-    monkeypatch.setattr(cli, "refresh_requested", fake_refresh)
-    today = dt.date(2026, 12, 13)
-    assert cli._collect_due(Settings(), today) == "no collection yet"
-    cli._remember_collection(
-        Collection(collected_at="2026-12-13T00:48:05+00:00", server_day="2026-12-13")
-    )
-    assert cli._collect_due(Settings(), today) is None
-    asked[0] = "2026-12-13T02:00:00Z"
-    assert cli._collect_due(Settings(), today) == "Refresh asked for at 2026-12-13T02:00:00Z"
-    assert cli._collect_due(Settings(), dt.date(2026, 12, 14)) == "new server day"
-
-
 def test_queue_client_claims_finishes_and_checks_refresh() -> None:
     seen: list[Any] = []
     state = {"claims": 0}

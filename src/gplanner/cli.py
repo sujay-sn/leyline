@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TextIO
 
+from gplanner import collect_state, exploration_cache
 from gplanner import collection as collection_format
-from gplanner import exploration_cache
 from gplanner.ambr import client as ambr_client
 from gplanner.ambr.client import AmbrApi, AmbrError, AmbrResult, load_ambr
 from gplanner.clock import Clock, day_title
@@ -1363,40 +1363,41 @@ def _write_text(path: Path, text: str) -> None:
         raise
 
 
-def _last_collection_file() -> Path:
-    return project_root() / ".cache" / "collect" / "last.json"
-
-
-def _collect_due(settings: Settings, today: datetime.date) -> str | None:
-    """Why ``collect --auto`` should collect now, or None to skip quietly.
-
-    Once a server day, and whenever a Refresh from HoYoLAB is waiting in the app.
-    """
+def _env_changed_at() -> datetime.datetime | None:
+    """When ``.env`` was last saved: its modified time only, never its contents."""
     try:
-        last = json.loads(_last_collection_file().read_text(encoding="utf-8"))
-        last_day = datetime.date.fromisoformat(str(last["server_day"]))
-    except (OSError, ValueError, KeyError, TypeError):
-        return "no collection yet"
-    if last_day != today:
-        return "new server day"
-    try:
-        asked = asyncio.run(refresh_requested(settings))
-    except WebIngestError as exc:
-        print(f"warning: {exc}", file=sys.stderr)
+        stamp = (project_root() / ".env").stat().st_mtime
+    except OSError:
         return None
-    return f"Refresh asked for at {asked}" if asked else None
+    return datetime.datetime.fromtimestamp(stamp, tz=datetime.UTC)
 
 
-def _remember_collection(collected: Collection) -> None:
-    path = _last_collection_file()
-    _write_text(
-        path,
-        json.dumps({"server_day": collected.server_day, "collected_at": collected.collected_at}),
-    )
+def _push_saved(settings: Settings, path: Path, state_file: Path) -> int:
+    """Push the collection already read today, without asking HoYoLAB again."""
+    state = collect_state.load(state_file)
+    try:
+        saved = collection_format.loads(path.read_text(encoding="utf-8"))
+    except (OSError, collection_format.CollectionError) as exc:
+        print(f"warning: the saved collection can't be read ({exc}); collecting again later.")
+        state.unpushed = False
+        collect_state.save(state_file, state)
+        return EXIT_FAILED
+    try:
+        pushed = asyncio.run(push_account_data(settings, collection_format.dumps(saved)))
+    except WebIngestError as exc:
+        print(f"warning: Account data not pushed: {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    state.unpushed = False
+    collect_state.save(state_file, state)
+    print(f"Account data: pushed the saved collection ({pushed.id}).")
+    print("== collect finished.")
+    return EXIT_OK
 
 
 def cmd_collect(args: argparse.Namespace) -> int:
-    reason = None
+    state_file = collect_state.default_state_file()
+    path = (args.file or default_collection_file()).expanduser().resolve()
+    action, why = "collect", ""
     if args.auto:
         try:
             settings = Settings.load()
@@ -1404,13 +1405,31 @@ def cmd_collect(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return EXIT_FAILED
         clock = Clock(settings)
-        reason = _collect_due(settings, clock.server_day(clock.now_utc()))
-        if reason is None:
+        now = clock.now_utc()
+
+        def asked() -> str | None:
+            try:
+                return asyncio.run(refresh_requested(settings))
+            except WebIngestError as exc:
+                print(f"warning: {exc}", file=sys.stderr)
+                return None
+
+        decided, why = collect_state.decide(
+            collect_state.load(state_file),
+            now=now,
+            today=clock.server_day(now),
+            env_changed_at=_env_changed_at(),
+            refresh_asked=asked,
+        )
+        if decided is None:
             return EXIT_OK  # Nothing to do; the scheduler calls again in a few minutes.
+        action = decided
     log_file = None if args.no_log else (args.log_file or default_collect_log_file())
     with _logging_to(log_file):
-        if reason:
-            print(f"== collect --auto: {reason}")
+        if args.auto:
+            print(f"== collect --auto: {why}")
+        if action == "push":
+            return _push_saved(settings, path, state_file)
         try:
             settings = Settings.load()
             clock = Clock(settings)
@@ -1425,10 +1444,17 @@ def cmd_collect(args: argparse.Namespace) -> int:
         except ConfigError as exc:
             print(f"error: {exc}", file=sys.stderr)
             print("== collect failed: nothing was collected.")
+            if not args.dry_run:
+                # Counts as a failure, so --auto backs off instead of logging this every 5 minutes.
+                state = collect_state.load(state_file)
+                state.failures += 1
+                state.last_attempt_at = datetime.datetime.now(datetime.UTC).isoformat(
+                    timespec="seconds"
+                )
+                collect_state.save(state_file, state)
             return EXIT_FAILED
 
         body = collection_format.dumps(collected)
-        path = (args.file or default_collection_file()).expanduser().resolve()
         size = f"{len(body.encode()) / 1024:.0f} KB"
         pushed_ok = True
         if args.dry_run:
@@ -1448,8 +1474,20 @@ def cmd_collect(args: argparse.Namespace) -> int:
                     print(f"warning: Account data not pushed: {exc}", file=sys.stderr)
                 else:
                     print(f"Account data: pushed ({pushed.id}).")
-            if pushed_ok and not collected.cookies_expired:
-                _remember_collection(collected)
+            # Every read of HoYoLAB is recorded, so --auto keeps to its limits.
+            collect_state.save(
+                state_file,
+                collect_state.record_attempt(
+                    collect_state.load(state_file),
+                    now=now,
+                    today=clock.server_day(now),
+                    server_day=collected.server_day,
+                    collected_at=collected.collected_at,
+                    read_account=collected.roster is not None,
+                    cookies_expired=collected.cookies_expired,
+                    pushed=pushed_ok,
+                ),
+            )
 
         # The Notion copy is made here on the PC, so the VM never holds a Notion token.
         enabled, why_not = notion_mirror.configured(settings)
