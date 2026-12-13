@@ -13,6 +13,8 @@ import type {
   MetaDataV1,
   MetaIngestResponse,
   MetaResponse,
+  PlanRun,
+  PlanStatusResponse,
   SettingsImportResponse,
   SettingsResponse,
   SnapshotV1,
@@ -67,6 +69,17 @@ import {
   validateComputeRequest,
 } from "./calculator.ts";
 import { DEMO_SNAPSHOT, isDemoHostname } from "./demo.ts";
+import {
+  answerRefresh,
+  claimPlanRun,
+  DEMO_PLAN_STATUS,
+  finishPlanRun,
+  pendingRefresh,
+  queuePlanRun,
+  readPlanStatus,
+  requestRefresh,
+  validateFinish,
+} from "./plan.ts";
 import {
   buildGuidesR2Key,
   buildSnapshotR2Key,
@@ -360,6 +373,7 @@ async function handleMetaIngest(c: Context<{ Bindings: WorkerEnv }>) {
       characters: meta.characters.length,
       teams: meta.teams.length,
     });
+    await queuePlanRun(c.env.DB, "meta", new Date());
 
     const body: MetaIngestResponse = {
       ok: true,
@@ -705,6 +719,7 @@ app.put("/api/guides/matches", requireMetaUploadAuth, async (c) => {
   const datedKey = buildGuidesR2Key(uploadedAt);
   await putJsonObject(c.env.BUCKET, datedKey, text);
   await putJsonObject(c.env.BUCKET, GUIDES_LATEST_KEY, text);
+  await queuePlanRun(c.env.DB, "guides", new Date());
   logJson("info", "guides_uploaded", {
     r2_key: datedKey,
     amber_version: guides.amber_version,
@@ -768,6 +783,10 @@ app.post("/api/account-data", requireBearerAuth, async (c) => {
     await putJsonObject(c.env.BUCKET, ACCOUNT_DATA_LATEST_KEY, text);
   }
   await insertAccountData(c.env.DB, { ...summary, id, r2_key: r2Key, received_at: receivedAt });
+  await answerRefresh(c.env.DB, summary.collected_at, new Date(receivedAt));
+  if (latest) {
+    await queuePlanRun(c.env.DB, "collected", new Date(receivedAt));
+  }
   const owned = (raw as { owned: unknown[] | null }).owned;
   await insertSyncLog(c.env.DB, {
     snapshot_id: null,
@@ -806,6 +825,46 @@ app.get("/api/account-data/latest", requireBearerAuth, async (c) => {
     return c.json({ error: "No account data collected yet" }, 404);
   }
   return new Response(object.body, { status: 200, headers: { "Content-Type": "application/json" } });
+});
+
+// The Refresh button: asks the collector on the PC for a fresh collection.
+app.post("/api/account-data/refresh", async (c) => {
+  const requestedAt = await requestRefresh(c.env.DB, new Date());
+  return c.json({ refresh_requested_at: requestedAt }, 202);
+});
+
+// For `gplanner collect --auto`: whether a Refresh is waiting.
+app.get("/api/account-data/refresh", requireBearerAuth, async (c) => {
+  if (isDemoHost(c)) {
+    return c.json({ error: "Not available on the demo" }, 404);
+  }
+  return c.json({ refresh_requested_at: await pendingRefresh(c.env.DB) }, 200);
+});
+
+// The Re-plan button.
+app.post("/api/plan/runs", async (c) => {
+  const run = await queuePlanRun(c.env.DB, "replan", new Date());
+  return c.json({ run }, 202);
+});
+
+app.get("/api/plan/status", async (c) => {
+  const body: PlanStatusResponse = isDemoHost(c) ? DEMO_PLAN_STATUS : await readPlanStatus(c.env.DB);
+  return c.json(body, 200);
+});
+
+// For the planner: the next run to do, leased for ten minutes. 204 when there's none.
+app.post("/api/plan/claim", requireBearerAuth, async (c) => {
+  const run = await claimPlanRun(c.env.DB, new Date());
+  if (run === null) return c.body(null, 204);
+  return c.json({ run } satisfies { run: PlanRun }, 200);
+});
+
+app.post("/api/plan/runs/:runId/finish", requireBearerAuth, async (c) => {
+  const finish = validateFinish(await readBoundedJsonBody(c.req.raw, 4096));
+  if (!(await finishPlanRun(c.env.DB, c.req.param("runId"), finish, new Date()))) {
+    return c.json({ error: "No such running plan run" }, 404);
+  }
+  return c.json({ ok: true }, 200);
 });
 
 // For the planner: HoYoLAB's public calculator, which refuses Google Cloud but
@@ -854,4 +913,13 @@ app.all("*", async (c) => {
   return c.json({ error: "Not found" }, 404);
 });
 
-export default app;
+/**
+ * The cron after the daily reset (wrangler.jsonc `triggers.crons`): queue a plan for
+ * the new server day, so the app has one even when the PC is off.
+ */
+async function scheduled(_controller: ScheduledController, env: WorkerEnv): Promise<void> {
+  const run = await queuePlanRun(env.DB, "reset", new Date());
+  logJson("info", "plan_run_queued", { id: run.id, reason: run.reason });
+}
+
+export default { fetch: app.fetch, routes: app.routes, scheduled };

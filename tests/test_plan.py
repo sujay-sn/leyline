@@ -18,6 +18,8 @@ from gplanner.config import Settings
 from gplanner.hoyolab.talent_cache import TalentGroupCache
 from gplanner.models import BatchCostResult, CostRequest, TalentStep
 from gplanner.web.access import ACCESS_REFUSED
+from gplanner.web.client import WebIngestError
+from gplanner.web.queue import PlanRun, claim_plan_run, finish_plan_run, refresh_requested
 from gplanner.web.relay import CalculatorRelay, RelayError, fetch_account_data, relay_costs
 from test_cli import EXPLORATION_FIXTURE, NOTES_FIXTURE, run_workspace  # noqa: F401
 
@@ -330,3 +332,135 @@ def test_fetch_account_data_checks_the_collection() -> None:
     assert collection.server_day == "2026-12-13"
     with pytest.raises(RelayError, match="unknown field 'uid'"):
         serve({("GET", "/api/account-data/latest"): broken}, call)
+
+
+# The queue and --auto
+
+
+def test_serve_plans_each_claimed_run_and_reports_how_it_ended(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    queue = [PlanRun("a", "replan", "t1"), PlanRun("b", "reset", "t2")]
+    finished: list[tuple[str, bool, str]] = []
+    outcomes = [(True, "Plan pushed"), (False, "Web ingest failed: HTTP 500")]
+
+    async def claim(settings: Any) -> PlanRun | None:
+        return queue.pop(0) if queue else None
+
+    async def finish(settings: Any, run_id: str, *, ok: bool, message: str) -> None:
+        finished.append((run_id, ok, message))
+
+    async def plan_once(settings: Any, snapshot_path: Any) -> tuple[bool, str]:
+        return outcomes.pop(0)
+
+    monkeypatch.setattr(cli, "claim_plan_run", claim)
+    monkeypatch.setattr(cli, "finish_plan_run", finish)
+    monkeypatch.setattr(cli, "_plan_once", plan_once)
+    handled = asyncio.run(cli._serve(Settings(), snapshot_path=None, poll_seconds=0, once=True))
+    assert handled == 2
+    assert finished == [("a", True, "Plan pushed"), ("b", False, "Web ingest failed: HTTP 500")]
+    assert "== plan run a (replan" in capsys.readouterr().out
+
+
+def test_serve_keeps_going_when_the_app_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    naps: list[float] = []
+
+    async def claim(settings: Any) -> PlanRun | None:
+        calls.append("claim")
+        if len(calls) == 1:
+            raise WebIngestError("plan queue: HTTP 503")
+        raise KeyboardInterrupt
+
+    async def nap(seconds: float) -> None:
+        naps.append(seconds)
+
+    monkeypatch.setattr(cli, "claim_plan_run", claim)
+    with pytest.raises(KeyboardInterrupt):
+        asyncio.run(cli._serve(Settings(), snapshot_path=None, poll_seconds=30, sleep=nap))
+    assert naps == [30]
+
+
+def test_a_run_that_cant_read_the_collection_fails_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_account(settings: Any) -> Any:
+        raise RelayError("account data: HTTP 404")
+
+    monkeypatch.setattr(cli, "fetch_account_data", no_account)
+    assert asyncio.run(cli._plan_once(Settings(), None)) == (False, "account data: HTTP 404")
+
+
+def test_collect_auto_runs_once_a_day_and_for_a_refresh(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import datetime as dt
+
+    monkeypatch.setenv("GPLANNER_HOME", str(tmp_path))
+    asked: list[str | None] = [None]
+
+    async def fake_refresh(settings: Any) -> str | None:
+        return asked[0]
+
+    monkeypatch.setattr(cli, "refresh_requested", fake_refresh)
+    today = dt.date(2026, 12, 13)
+    assert cli._collect_due(Settings(), today) == "no collection yet"
+    cli._remember_collection(
+        Collection(collected_at="2026-12-13T00:48:05+00:00", server_day="2026-12-13")
+    )
+    assert cli._collect_due(Settings(), today) is None
+    asked[0] = "2026-12-13T02:00:00Z"
+    assert cli._collect_due(Settings(), today) == "Refresh asked for at 2026-12-13T02:00:00Z"
+    assert cli._collect_due(Settings(), dt.date(2026, 12, 14)) == "new server day"
+
+
+def test_queue_client_claims_finishes_and_checks_refresh() -> None:
+    seen: list[Any] = []
+    state = {"claims": 0}
+
+    async def claim(request: aiohttp.web.Request) -> aiohttp.web.Response:
+        state["claims"] += 1
+        if state["claims"] > 1:
+            return aiohttp.web.Response(status=204)
+        run = {"id": "r1", "reason": "collected", "requested_at": "t", "status": "running"}
+        return aiohttp.web.json_response({"run": run})
+
+    async def finish(request: aiohttp.web.Request) -> aiohttp.web.Response:
+        seen.append((request.match_info["run_id"], await request.json()))
+        return aiohttp.web.json_response({"ok": True})
+
+    async def refresh(request: aiohttp.web.Request) -> aiohttp.web.Response:
+        return aiohttp.web.json_response({"refresh_requested_at": "2026-12-13T02:00:00Z"})
+
+    async def call(settings: Settings) -> Any:
+        first = await claim_plan_run(settings, sleep=no_sleep)
+        empty = await claim_plan_run(settings, sleep=no_sleep)
+        await finish_plan_run(settings, "r1", ok=False, message="x" * 600, sleep=no_sleep)
+        return first, empty, await refresh_requested(settings, sleep=no_sleep)
+
+    routes = {
+        ("POST", "/api/plan/claim"): claim,
+        ("POST", "/api/plan/runs/{run_id}/finish"): finish,
+        ("GET", "/api/account-data/refresh"): refresh,
+    }
+    first, empty, refresh_at = serve(routes, call)
+    assert first == PlanRun("r1", "collected", "t")
+    assert empty is None
+    assert seen[0][0] == "r1"
+    assert seen[0][1]["status"] == "failed" and len(seen[0][1]["message"]) == 500
+    assert refresh_at == "2026-12-13T02:00:00Z"
+
+
+def test_the_vm_planner_refuses_to_hold_cookies_or_a_notion_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    held = Settings.load({"NOTION_TOKEN": "ntn_x", "HOYOLAB_LTOKEN_V2": "v2_x"})
+    monkeypatch.setattr(cli.Settings, "load", classmethod(lambda cls: held))
+    monkeypatch.setenv(cli.PLANNER_ONLY_ENV, "1")
+
+    async def never(*args: Any, **kwargs: Any) -> int:
+        raise AssertionError("must not start serving")
+
+    monkeypatch.setattr(cli, "_serve", never)
+    assert cli.main(["plan", "--serve", "--no-log"]) == cli.EXIT_FAILED
+    err = capsys.readouterr().err
+    assert "HOYOLAB_LTOKEN_V2, NOTION_TOKEN are set" in err
+    assert "v2_x" not in err and "ntn_x" not in err

@@ -81,6 +81,7 @@ from gplanner.web import (
 from gplanner.web import guides as web_guides
 from gplanner.web import settings as web_settings
 from gplanner.web.account import push_account_data
+from gplanner.web.queue import claim_plan_run, finish_plan_run, refresh_requested
 from gplanner.web.relay import CalculatorRelay, fetch_account_data, relay_costs
 
 EXIT_OK = 0
@@ -1362,9 +1363,54 @@ def _write_text(path: Path, text: str) -> None:
         raise
 
 
+def _last_collection_file() -> Path:
+    return project_root() / ".cache" / "collect" / "last.json"
+
+
+def _collect_due(settings: Settings, today: datetime.date) -> str | None:
+    """Why ``collect --auto`` should collect now, or None to skip quietly.
+
+    Once a server day, and whenever a Refresh from HoYoLAB is waiting in the app.
+    """
+    try:
+        last = json.loads(_last_collection_file().read_text(encoding="utf-8"))
+        last_day = datetime.date.fromisoformat(str(last["server_day"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return "no collection yet"
+    if last_day != today:
+        return "new server day"
+    try:
+        asked = asyncio.run(refresh_requested(settings))
+    except WebIngestError as exc:
+        print(f"warning: {exc}", file=sys.stderr)
+        return None
+    return f"Refresh asked for at {asked}" if asked else None
+
+
+def _remember_collection(collected: Collection) -> None:
+    path = _last_collection_file()
+    _write_text(
+        path,
+        json.dumps({"server_day": collected.server_day, "collected_at": collected.collected_at}),
+    )
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
+    reason = None
+    if args.auto:
+        try:
+            settings = Settings.load()
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return EXIT_FAILED
+        clock = Clock(settings)
+        reason = _collect_due(settings, clock.server_day(clock.now_utc()))
+        if reason is None:
+            return EXIT_OK  # Nothing to do; the scheduler calls again in a few minutes.
     log_file = None if args.no_log else (args.log_file or default_collect_log_file())
     with _logging_to(log_file):
+        if reason:
+            print(f"== collect --auto: {reason}")
         try:
             settings = Settings.load()
             clock = Clock(settings)
@@ -1402,6 +1448,25 @@ def cmd_collect(args: argparse.Namespace) -> int:
                     print(f"warning: Account data not pushed: {exc}", file=sys.stderr)
                 else:
                     print(f"Account data: pushed ({pushed.id}).")
+            if pushed_ok and not collected.cookies_expired:
+                _remember_collection(collected)
+
+        # The Notion copy is made here on the PC, so the VM never holds a Notion token.
+        enabled, why_not = notion_mirror.configured(settings)
+        if not args.no_notion and (enabled or why_not) and collected.roster is not None:
+            print("-- plan for the Notion copy")
+            try:
+                asyncio.run(
+                    _run(
+                        settings,
+                        dry_run=args.dry_run,
+                        no_ingest=True,
+                        collection=collected,
+                        pricer=_relay_pricer(collected),
+                    )
+                )
+            except (ConfigError, classify.DataFileError, WebIngestError) as exc:
+                print(f"warning: Notion copy not updated: {exc}", file=sys.stderr)
 
         if collected.failures or not pushed_ok:
             count = len(collected.failures) + (0 if pushed_ok else 1)
@@ -1471,8 +1536,105 @@ def _relay_pricer(collection: Collection, cache_dir: Path | None = None) -> Pric
     return price
 
 
+async def _plan_once(settings: Settings, snapshot_path: Path | None) -> tuple[bool, str]:
+    """One queued run: plan from the latest collection and push. (pushed?, message)"""
+    try:
+        collected = await fetch_account_data(settings)
+        result = await _run(
+            settings,
+            dry_run=False,
+            snapshot_path=snapshot_path,
+            no_notion=True,
+            collection=collected,
+            pricer=_relay_pricer(collected),
+        )
+    except (ConfigError, classify.DataFileError, WebIngestError) as exc:
+        return False, str(exc)
+    except Exception as exc:  # noqa: BLE001 - the planner keeps serving after a bad run
+        return False, f"{type(exc).__name__}: {exc}"
+    if result.ingest_status != "pushed":
+        why = next((w for w in reversed(result.warnings) if w.startswith("Web ingest")), "")
+        return False, why or f"the plan wasn't pushed ({result.ingest_status})"
+    problems = len(result.failures)
+    return True, "Plan pushed" + (f" with {problems} problems" if problems else "")
+
+
+async def _serve(
+    settings: Settings,
+    *,
+    snapshot_path: Path | None,
+    poll_seconds: float,
+    once: bool = False,
+    sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
+) -> int:
+    """Claim queued runs and plan each one. With ``once``, stop when the queue is empty."""
+    handled = 0
+    while True:
+        try:
+            run = await claim_plan_run(settings)
+        except WebIngestError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+            if once:
+                return handled
+            await sleep(poll_seconds)
+            continue
+        if run is None:
+            if once:
+                return handled
+            await sleep(poll_seconds)
+            continue
+        handled += 1
+        print(f"== plan run {run.id} ({run.reason}, asked for {run.requested_at})")
+        ok, message = await _plan_once(settings, snapshot_path)
+        print(f"== plan run {'done' if ok else 'failed'}: {message}")
+        try:
+            await finish_plan_run(settings, run.id, ok=ok, message=message)
+        except WebIngestError as exc:
+            print(f"warning: {exc}", file=sys.stderr)
+
+
+# Set in the VM's planner container: refuse to start holding cookies or a Notion token.
+PLANNER_ONLY_ENV = "GPLANNER_PLANNER_ONLY"
+
+
+def _planner_held_secrets(settings: Settings) -> list[str]:
+    held = {
+        "HOYOLAB_LTUID_V2": settings.hoyolab_ltuid_v2,
+        "HOYOLAB_LTOKEN_V2": settings.hoyolab_ltoken_v2,
+        "HOYOLAB_LTMID_V2": settings.hoyolab_ltmid_v2,
+        "GENSHIN_UID": settings.genshin_uid,
+        "NOTION_TOKEN": settings.notion_token,
+    }
+    return [key for key, value in held.items() if value]
+
+
 def cmd_plan(args: argparse.Namespace) -> int:
     log_file = None if args.no_log else (args.log_file or default_plan_log_file())
+    if args.serve:
+        with _logging_to(log_file):
+            try:
+                settings = Settings.load()
+                snapshot_path = _resolve_snapshot_path(
+                    settings, snapshot_file=args.snapshot_file, no_snapshot=False
+                )
+            except ConfigError as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_FAILED
+            held = _planner_held_secrets(settings)
+            if held and os.environ.get(PLANNER_ONLY_ENV, "").strip() == "1":
+                print(
+                    f"error: the planner runs without cookies or a Notion token, but "
+                    f"{', '.join(held)} {'is' if len(held) == 1 else 'are'} set. "
+                    "Remove them from its env file.",
+                    file=sys.stderr,
+                )
+                return EXIT_FAILED
+            print(f"== planner serving, checking every {args.poll:g} s")
+            try:
+                asyncio.run(_serve(settings, snapshot_path=snapshot_path, poll_seconds=args.poll))
+            except KeyboardInterrupt:
+                print("== planner stopped.")
+            return EXIT_OK
     with _logging_to(log_file):
         try:
             settings = Settings.load()
@@ -1671,6 +1833,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Append the output here. Default: logs/collect.log in the project folder.",
     )
     collect_log.add_argument("--no-log", action="store_true", help="Only print.")
+    collect.add_argument(
+        "--auto",
+        action="store_true",
+        help=(
+            "For the scheduler: collect only once a server day or when a Refresh is "
+            "waiting in the app. Otherwise exit quietly."
+        ),
+    )
+    collect.add_argument(
+        "--no-notion",
+        action="store_true",
+        help="Skip the Notion copy, even when NOTION_TOKEN is set.",
+    )
     collect.set_defaults(func=cmd_collect)
 
     plan = commands.add_parser(
@@ -1707,6 +1882,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="Append the output here. Default: logs/plan.log in the project folder.",
     )
     plan_log.add_argument("--no-log", action="store_true", help="Only print.")
+    plan.add_argument(
+        "--serve",
+        action="store_true",
+        help="Keep running: plan each run queued in the app (Re-plan, a collection, the reset).",
+    )
+    plan.add_argument(
+        "--poll",
+        type=float,
+        default=30.0,
+        help="With --serve, seconds between checks of the queue. Default: 30.",
+    )
     plan.set_defaults(func=cmd_plan)
     return parser
 

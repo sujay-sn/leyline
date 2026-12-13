@@ -1875,6 +1875,8 @@ describe("Worker API, D1 & R2 integration", () => {
       "/api/guides/matches": {},
       "/api/calculator/avatar-skills": { query: "?avatar_id=10000002", headers: authHeaders() },
       "/api/account-data/latest": { headers: authHeaders() },
+      "/api/account-data/refresh": { headers: authHeaders() },
+      "/api/plan/status": {},
     };
 
     async function seedLiveData(): Promise<string[]> {

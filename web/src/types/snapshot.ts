@@ -800,6 +800,39 @@ export interface GuidesUploadResponse {
   videos: number;
 }
 
+/** Why a plan run was asked for. */
+export type PlanReason = "replan" | "collected" | "reset" | "meta" | "guides";
+
+/** One run in the planner's queue. */
+export interface PlanRun {
+  id: string;
+  reason: PlanReason;
+  status: "queued" | "running" | "done" | "failed";
+  requested_at: string;
+  claimed_at: string | null;
+  lease_until: string | null;
+  finished_at: string | null;
+  message: string | null;
+}
+
+/** GET /api/plan/status: what the Re-plan and Refresh buttons need to know. */
+export interface PlanStatusResponse {
+  read_only: boolean;
+  /** The newest run of any status. */
+  last_run: PlanRun | null;
+  /** The run waiting for the planner, if any. */
+  queued: PlanRun | null;
+  /** When the PC last collected, and whether HoYoLAB took the cookies then. */
+  account_collected_at: string | null;
+  account_cookies_expired: boolean;
+  /** A Refresh the PC hasn't answered yet. */
+  refresh_requested_at: string | null;
+  /** The newest change to a character, team or resin setting. */
+  settings_changed_at: string | null;
+  /** When the newest plan was pushed. */
+  plan_ingested_at: string | null;
+}
+
 /** POST /api/account-data: a collection from `gplanner collect` was stored. */
 export interface AccountDataResponse {
   id: string;
