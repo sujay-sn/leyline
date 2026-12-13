@@ -48,6 +48,16 @@ export async function listTicks(db: D1Database, day: string): Promise<string[]> 
   return results.map((row) => row.task_key);
 }
 
+/** When each task on ``day`` was ticked, by task key. The app subtracts a ticked run's
+ * resin from the counter until a newer reading of the account's resin includes it. */
+export async function listTickTimes(db: D1Database, day: string): Promise<Record<string, string>> {
+  const { results } = await db
+    .prepare("SELECT task_key, done_at FROM daily_ticks WHERE server_day = ?1 ORDER BY task_key")
+    .bind(day)
+    .all<{ task_key: string; done_at: string }>();
+  return Object.fromEntries(results.map((row) => [row.task_key, row.done_at]));
+}
+
 export async function writeTick(db: D1Database, update: TickUpdate): Promise<void> {
   if (update.done) {
     await db

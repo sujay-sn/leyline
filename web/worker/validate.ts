@@ -347,7 +347,18 @@ function validateDailyNotes(raw: unknown): DailyNotesSnapshot | null {
       "notes.transformer_ready_in_seconds",
       0,
     ),
+    ...(obj.read_at_utc === undefined
+      ? {}
+      : { read_at_utc: asNullableIsoTime(obj.read_at_utc, "notes.read_at_utc") }),
   };
+}
+
+function asNullableIsoTime(value: unknown, field: string): string | null {
+  const text = asNullableString(value, field);
+  if (text !== null && Number.isNaN(Date.parse(text))) {
+    throw new HttpValidationError(400, `${field} must be an ISO date-time or null`);
+  }
+  return text;
 }
 
 function validateResinBudget(raw: unknown): ResinBudgetSnapshot {

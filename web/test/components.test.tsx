@@ -205,9 +205,25 @@ describe("Today", () => {
         body: { day: DEMO.server_day, key: `run:${step.key}`, done: true },
       }),
     );
-    expect(JSON.parse(window.localStorage.getItem(`gplanner-ticks:${DEMO.server_day}`)!)).toEqual({
-      [`run:${step.key}`]: true,
-    });
+    // Each tick is kept with the time it was ticked.
+    const saved = JSON.parse(window.localStorage.getItem(`gplanner-ticks:${DEMO.server_day}`)!);
+    expect(Object.keys(saved)).toEqual([`run:${step.key}`]);
+    expect(Date.parse(saved[`run:${step.key}`])).toBeGreaterThanOrEqual(BEFORE_RESET);
+  });
+
+  it("takes a ticked run's resin off the resin counter", async () => {
+    installApi();
+    const { container } = renderAt("/");
+    const step = DEMO.resin_plan.steps.find((s) => s.total_resin > 0)!;
+    const resin = () => Number(container.querySelector(".resin-value")?.textContent);
+    const tick = await screen.findByRole("button", { name: `Mark ${step.source} as done` });
+    const before = resin();
+    expect(before).toBeGreaterThanOrEqual(step.total_resin);
+    fireEvent.click(tick);
+    await waitFor(() => expect(resin()).toBe(before - step.total_resin));
+    // Unticking gives it back.
+    fireEvent.click(screen.getByRole("button", { name: `Mark ${step.source} as not done` }));
+    await waitFor(() => expect(resin()).toBe(before));
   });
 
   it("keeps demo ticks in the browser and never writes to the server", async () => {

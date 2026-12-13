@@ -53,7 +53,10 @@ def _serialize_notes(
     clock: Clock,
     now: datetime,
     notes: DailyNotes | None,
+    read_at: datetime | None = None,
 ) -> dict[str, Any] | None:
+    """The daily notes. ``read_at`` is when HoYoLAB gave them: a run ticked in the app after
+    that isn't in ``current_resin`` yet, so the app takes its resin off the counter."""
     if notes is None:
         return None
     full_at_utc = (
@@ -77,6 +80,7 @@ def _serialize_notes(
         "realm_currency": notes.realm_currency,
         "max_realm_currency": notes.max_realm_currency,
         "transformer_ready_in_seconds": notes.transformer_ready_in_seconds,
+        "read_at_utc": clock.now_utc(read_at).isoformat() if read_at is not None else None,
     }
 
 
@@ -642,6 +646,7 @@ def build_snapshot(
     exploration: ExplorationStats | None = None,
     exploration_changes: ExplorationChanges | None = None,
     guides: GuidesData | None = None,
+    notes_read_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-serializable daily snapshot payload for M11a / ``snapshot.json``."""
     now_utc = clock.now_utc(now)
@@ -664,7 +669,7 @@ def build_snapshot(
         "next_reset_utc": clock.next_reset_utc(now).isoformat(timespec="seconds"),
         "local_tz": local_tz,
         "respawn_hours": respawn_hours,
-        "notes": _serialize_notes(clock, now, notes),
+        "notes": _serialize_notes(clock, now, notes, notes_read_at),
         "resin_plan": _serialize_resin_plan(clock, resin_plan, reasons),
         "meta": _serialize_meta(meta),
         "teams": serialized_teams,

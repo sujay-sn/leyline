@@ -39,6 +39,7 @@ import {
 import { itemKeyOf } from "../lib/materialKey.ts";
 import { reasonText, visibleReasons } from "../lib/reasons.ts";
 import { findCollection, findTeamSettings, teamPin, teamPinInput } from "../lib/settings.ts";
+import { resinSpendsSinceReading } from "../lib/ticks.ts";
 import { charArtStyle, claimCharArt } from "../lib/transitions.ts";
 import { buildOverworldTasks, type BudgeterOverworldTask } from "../lib/resinBudgeter.ts";
 import {
@@ -114,7 +115,7 @@ function TodayHero({
   /** Weekday the notes were taken on, when that was before the last reset. */
   chipsFrom: string | null;
 }) {
-  const { characters, isDemo, sessionStartMs } = usePlanner();
+  const { characters, isDemo, sessionStartMs, ticks } = usePlanner();
   const now = useNow(1000);
   const mode = isDemo ? "demo" : "live";
   const focus = focusCharacter(characters);
@@ -127,6 +128,7 @@ function TodayHero({
     mode,
     nowMs: now,
     sessionStartMs,
+    spends: resinSpendsSinceReading(snapshot, ticks),
   });
   const reset = computeServerResetCountdown({
     nextResetUtc: snapshot.next_reset_utc,
@@ -371,7 +373,7 @@ function Reasons({ reasons }: { reasons: MaterialReasonSnapshot[] | undefined })
       {shown.map((reason) => (
         <li key={`${reason.hoyo_id ?? ""}:${reason.name}`}>
           {reasonText(reason)}
-          {reason.team ? <span className="task-reason-team"> · {reason.team}</span> : null}
+          {reason.team ? <span className="task-reason-team"> Â· {reason.team}</span> : null}
         </li>
       ))}
     </ul>

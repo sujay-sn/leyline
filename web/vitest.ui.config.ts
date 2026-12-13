@@ -7,6 +7,7 @@ export default defineConfig({
     environment: "jsdom",
     include: [
       "test/time.test.ts",
+      "test/ticks.test.ts",
       "test/resinBudgeter.test.ts",
       "test/components.test.tsx",
       "test/derive.test.ts",

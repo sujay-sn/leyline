@@ -1011,8 +1011,11 @@ async def _run(
     _section("plan")
     page_warnings = [*result.failures, *plan_warnings]
     daily_notes: DailyNotes | None = None
+    # When HoYoLAB gave these numbers: runs ticked in the app after it come off the counter.
+    notes_read_at: datetime.datetime | None = None
     if collection is not None and collection.notes is not None:
         collected_at = datetime.datetime.fromisoformat(collection.collected_at)
+        notes_read_at = collected_at
         collected_day = datetime.date.fromisoformat(collection.server_day)
         today = clock.server_day(now)
         daily_notes = notes_as_of(
@@ -1024,6 +1027,7 @@ async def _run(
     if hoyolab is not None and not result.cookies_expired:
         try:
             daily_notes = await hoyolab.fetch_notes()
+            notes_read_at = clock.now_utc(now)
         except HoyolabAuthError as exc:
             result.cookies_expired = True
             page_warnings.append(str(exc))
@@ -1091,6 +1095,7 @@ async def _run(
             exploration=exploration,
             exploration_changes=explored_changes,
             guides=guides_data,
+            notes_read_at=notes_read_at,
         )
         await _publish(settings, result, payload, dry_run=dry_run, no_ingest=no_ingest)
     if exploration is not None and not dry_run:

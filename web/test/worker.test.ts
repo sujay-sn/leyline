@@ -1349,7 +1349,16 @@ describe("Worker API, D1 & R2 integration", () => {
     const listed = (await (
       await SELF.fetch("http://localhost/api/ticks?day=2026-12-08")
     ).json()) as TicksResponse;
-    expect(listed).toEqual({ day: "2026-12-08", done: ["pickup:abc", "run:Forsaken Rift"], read_only: false });
+    expect(listed).toEqual({
+      day: "2026-12-08",
+      done: ["pickup:abc", "run:Forsaken Rift"],
+      done_at: { "pickup:abc": expect.any(String), "run:Forsaken Rift": expect.any(String) },
+      read_only: false,
+    });
+    // Each tick carries the time it was ticked.
+    for (const at of Object.values(listed.done_at ?? {})) {
+      expect(Number.isNaN(Date.parse(at))).toBe(false);
+    }
 
     const cleared = await put({ day: "2026-12-08", key: "pickup:abc", done: false });
     expect(((await cleared.json()) as TicksResponse).done).toEqual(["run:Forsaken Rift"]);
@@ -1850,7 +1859,7 @@ describe("Worker API, D1 & R2 integration", () => {
     const ticks = (await (
       await SELF.fetch("http://demo.example.com/api/ticks?day=2026-12-06")
     ).json()) as TicksResponse;
-    expect(ticks).toEqual({ day: "2026-12-06", done: [], read_only: true });
+    expect(ticks).toEqual({ day: "2026-12-06", done: [], done_at: {}, read_only: true });
 
     const writes = await Promise.all([
       SELF.fetch("http://demo.example.com/api/ticks", {

@@ -14,6 +14,11 @@ export interface DailyNotesSnapshot {
   realm_currency: number;
   max_realm_currency: number;
   transformer_ready_in_seconds: number | null;
+  /**
+   * When HoYoLAB's numbers were read (ISO UTC). A run ticked after this hasn't reached
+   * current_resin yet, so the app subtracts it. Absent in older snapshots.
+   */
+  read_at_utc?: string | null;
 }
 
 export interface ResinBudgetSnapshot {
@@ -706,6 +711,8 @@ export interface ApiErrorResponse {
 export interface TicksResponse {
   day: string;
   done: string[];
+  /** When each task was ticked (ISO UTC), by key. Absent from older Workers. */
+  done_at?: Record<string, string>;
   read_only: boolean;
 }
 
