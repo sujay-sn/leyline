@@ -45,8 +45,8 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "PUT /api/guides/progress/:videoId",
     "PUT /api/guides/playlists/:playlistId",
   ],
-  // gplanner on the PC: pushes the plan, reads settings, ticks, meta and guides,
-  // and can price targets through the calculator relay like the planner.
+  // gplanner on the PC: pushes the plan and collections, reads settings, ticks,
+  // meta and guides, and can price targets through the calculator relay.
   pc: [
     "GET /api/health",
     "POST /api/ingest",
@@ -55,6 +55,8 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
     "GET /api/ticks",
     "GET /api/meta.json",
     "GET /api/guides/matches",
+    "POST /api/account-data",
+    "GET /api/account-data/latest",
     ...CALCULATOR_ROUTES,
   ],
   // n8n: uploads meta.json and guides.json, and reads videos for guide matching.
@@ -69,8 +71,8 @@ export const ROUTE_GROUPS: Readonly<Record<RouteGroup, readonly string[]>> = {
   ],
   // The Leyline extension: guide syncs only.
   extension: ["GET /api/health", "POST /api/guides/sync"],
-  // The cookie-free planner on the VM.
-  planner: ["GET /api/health", ...CALCULATOR_ROUTES],
+  // The cookie-free planner on the VM: reads the latest collection, never writes one.
+  planner: ["GET /api/health", "GET /api/account-data/latest", ...CALCULATOR_ROUTES],
 };
 
 function matchesPattern(pattern: string, method: string, path: string): boolean {

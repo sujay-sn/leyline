@@ -800,6 +800,15 @@ export interface GuidesUploadResponse {
   videos: number;
 }
 
+/** POST /api/account-data: a collection from `gplanner collect` was stored. */
+export interface AccountDataResponse {
+  id: string;
+  collected_at: string;
+  server_day: string;
+  /** False when a newer collection was already stored, so this one isn't the latest. */
+  latest: boolean;
+}
+
 export interface GuideMatchVideosResponse {
   generated_at: string;
   since: string | null;

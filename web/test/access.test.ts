@@ -194,6 +194,14 @@ describe("Access JWT check", () => {
     // The PC can price targets the same way.
     expect((await call("/api/calculator/compute", { ...compute, jwt: await service(PC) })).status).toBe(200);
 
+    // It reads the latest collection (none yet here) but never pushes one.
+    expect((await call("/api/account-data/latest", { jwt: planner, bearer: INGEST_TOKEN })).status).toBe(404);
+    expect(
+      (await call("/api/account-data", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status,
+    ).toBe(403);
+    expect((await call("/api/account-data", { method: "POST", jwt: await service(PC), bearer: INGEST_TOKEN, body: {} })).status).toBe(
+      400,
+    );
     expect((await call("/api/ingest", { method: "POST", jwt: planner, bearer: INGEST_TOKEN, body: {} })).status).toBe(403);
     expect((await call("/api/settings", { jwt: planner })).status).toBe(403);
     expect((await call("/api/dashboard", { jwt: planner })).status).toBe(403);

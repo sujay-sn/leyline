@@ -29,7 +29,12 @@ export default defineConfig(async () => {
       }),
     ],
     test: {
-      include: ["test/worker.test.ts", "test/access.test.ts", "test/calculator.test.ts"],
+      include: [
+        "test/worker.test.ts",
+        "test/access.test.ts",
+        "test/calculator.test.ts",
+        "test/account.test.ts",
+      ],
       setupFiles: ["./test/apply-migrations.ts"],
     },
   };

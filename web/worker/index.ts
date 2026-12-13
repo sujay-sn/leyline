@@ -1,5 +1,6 @@
 import { type Context, Hono } from "hono";
 import type {
+  AccountDataResponse,
   DashboardMode,
   DashboardResponse,
   GuidesFileV1,
@@ -50,6 +51,13 @@ import {
   type SnapshotRow,
 } from "./db.ts";
 import { requireAccess } from "./access.ts";
+import {
+  ACCOUNT_DATA_LATEST_KEY,
+  buildAccountDataR2Key,
+  insertAccountData,
+  MAX_ACCOUNT_DATA_BYTES,
+  validateAccountData,
+} from "./account.ts";
 import {
   CalculatorUpstreamError,
   callCalculator,
@@ -740,6 +748,64 @@ app.put("/api/guides/playlists/:playlistId", async (c) => {
     return c.json({ error: "No such playlist" }, 404);
   }
   return c.json({ playlist_id: id, tracked }, 200);
+});
+
+// From `gplanner collect` on the PC: the account data that takes the cookies.
+app.post("/api/account-data", requireBearerAuth, async (c) => {
+  const raw = await readBoundedJsonBody(c.req.raw, MAX_ACCOUNT_DATA_BYTES);
+  const summary = validateAccountData(raw);
+  const id = crypto.randomUUID();
+  const receivedAt = new Date().toISOString();
+  const r2Key = buildAccountDataR2Key(summary.collected_at, id);
+  const text = JSON.stringify(raw);
+  await putJsonObject(c.env.BUCKET, r2Key, text);
+  // A push that arrives late never replaces a newer collection as the latest.
+  const newest = await c.env.DB.prepare(
+    "SELECT collected_at FROM account_data ORDER BY collected_at DESC LIMIT 1",
+  ).first<{ collected_at: string }>();
+  const latest = newest === null || Date.parse(summary.collected_at) >= Date.parse(newest.collected_at);
+  if (latest) {
+    await putJsonObject(c.env.BUCKET, ACCOUNT_DATA_LATEST_KEY, text);
+  }
+  await insertAccountData(c.env.DB, { ...summary, id, r2_key: r2Key, received_at: receivedAt });
+  const owned = (raw as { owned: unknown[] | null }).owned;
+  await insertSyncLog(c.env.DB, {
+    snapshot_id: null,
+    status: summary.cookies_expired ? "error" : "ok",
+    source: "api-account-data",
+    server_day: summary.server_day,
+    schema_version: 1,
+    characters_count: summary.characters_count ?? 0,
+    teams_count: 0,
+    materials_count: owned?.length ?? 0,
+    warnings_count: summary.failures_count,
+    r2_key: r2Key,
+    message: summary.cookies_expired
+      ? "Collected account data: the HoYoLAB cookies were rejected"
+      : `Collected account data: ${summary.characters_count ?? 0} characters, ` +
+        `${summary.has_inventory ? "inventory read" : "no inventory"}, ${summary.failures_count} problems`,
+    created_at: receivedAt,
+  });
+  logJson("info", "account_data_received", { id, r2_key: r2Key, latest, failures: summary.failures_count });
+  const body: AccountDataResponse = {
+    id,
+    collected_at: summary.collected_at,
+    server_day: summary.server_day,
+    latest,
+  };
+  return c.json(body, 201);
+});
+
+// For the planner: the latest collection, exactly as the collector pushed it.
+app.get("/api/account-data/latest", requireBearerAuth, async (c) => {
+  if (isDemoHost(c)) {
+    return c.json({ error: "Not available on the demo" }, 404);
+  }
+  const object = await c.env.BUCKET.get(ACCOUNT_DATA_LATEST_KEY);
+  if (object === null) {
+    return c.json({ error: "No account data collected yet" }, 404);
+  }
+  return new Response(object.body, { status: 200, headers: { "Content-Type": "application/json" } });
 });
 
 // For the planner: HoYoLAB's public calculator, which refuses Google Cloud but

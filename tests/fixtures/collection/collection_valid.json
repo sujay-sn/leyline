@@ -1,0 +1,195 @@
+{
+  "collected_at": "2026-12-13T00:48:05+00:00",
+  "server_day": "2026-12-13",
+  "roster": {
+    "characters": [
+      {
+        "hoyo_id": 10000089,
+        "name": "Furina",
+        "element": "Hydro",
+        "weapon_type": "Sword",
+        "rarity": 5,
+        "level": 80,
+        "ascension": 5,
+        "ascension_ambiguous": true,
+        "constellation": 0,
+        "talents": {
+          "normal": 1,
+          "skill": 6,
+          "burst": 6
+        },
+        "weapon": {
+          "hoyo_id": 11401,
+          "name": "Favonius Sword",
+          "rarity": 4,
+          "level": 80,
+          "ascension": 5,
+          "refinement": 3,
+          "icon": "https://example.invalid/w.png"
+        },
+        "icon": "https://example.invalid/furina.png",
+        "display_image": null,
+        "talent_icons": [
+          "https://example.invalid/t1.png"
+        ],
+        "artifacts": [
+          {
+            "id": 1,
+            "name": "Golden Song's Variation",
+            "slot": "Flower of Life",
+            "set_name": "Golden Troupe",
+            "rarity": 5,
+            "level": 20,
+            "main_stat": {
+              "name": "HP",
+              "value": "4780",
+              "rolls": 0
+            },
+            "sub_stats": [
+              {
+                "name": "CRIT Rate",
+                "value": "7.0%",
+                "rolls": 2
+              }
+            ],
+            "icon": null
+          }
+        ],
+        "stats": [
+          {
+            "name": "Max HP",
+            "final": "30000",
+            "base": "15307",
+            "add": "14693"
+          }
+        ]
+      },
+      {
+        "hoyo_id": 10000007,
+        "name": "Traveler",
+        "element": "Dendro",
+        "weapon_type": "Sword",
+        "rarity": 5,
+        "level": 70,
+        "ascension": 4,
+        "ascension_ambiguous": true,
+        "constellation": 6,
+        "talents": null,
+        "weapon": {
+          "hoyo_id": 11101,
+          "name": "Dull Blade",
+          "rarity": 1,
+          "level": 1,
+          "ascension": 0,
+          "refinement": 1,
+          "icon": null
+        },
+        "icon": null,
+        "display_image": null,
+        "talent_icons": [],
+        "artifacts": [],
+        "stats": []
+      }
+    ],
+    "warnings": [
+      "Traveler: talents left out."
+    ],
+    "notes": []
+  },
+  "notes": {
+    "current_resin": 120,
+    "max_resin": 200,
+    "resin_full_in_seconds": 15360,
+    "completed_commissions": 4,
+    "max_commissions": 4,
+    "commission_reward_claimed": true,
+    "weekly_discounts_left": 3,
+    "max_weekly_discounts": 3,
+    "expeditions_finished": 2,
+    "expeditions_out": 5,
+    "max_expeditions": 5,
+    "realm_currency": 1800,
+    "max_realm_currency": 2400,
+    "transformer_ready_in_seconds": null
+  },
+  "exploration": {
+    "regions": [
+      {
+        "region_id": 1,
+        "parent_id": 0,
+        "name": "Mondstadt",
+        "explored": 100.0,
+        "offerings": [
+          {
+            "name": "Frostbearing Tree",
+            "level": 12
+          }
+        ],
+        "areas": [
+          {
+            "name": "Starfell Valley",
+            "explored": 100.0
+          }
+        ],
+        "icon": "",
+        "background": ""
+      }
+    ],
+    "oculi": [
+      [
+        "anemoculus",
+        66
+      ],
+      [
+        "geoculus",
+        131
+      ]
+    ],
+    "chests": {
+      "common": 1500,
+      "exquisite": 900,
+      "precious": 300,
+      "luxurious": 100,
+      "remarkable": 40
+    },
+    "achievements": 800,
+    "waypoints": 300,
+    "domains": 50
+  },
+  "owned": [
+    {
+      "item_id": 104319,
+      "covered": 3
+    },
+    {
+      "item_id": 113054,
+      "covered": 42
+    }
+  ],
+  "inventory_for": [
+    {
+      "hoyo_id": 10000089,
+      "element": "Hydro",
+      "level_current": 80,
+      "level_target": 90,
+      "talents": [
+        {
+          "slot": "skill",
+          "current": 6,
+          "target": 9
+        },
+        {
+          "slot": "burst",
+          "current": 6,
+          "target": 9
+        }
+      ],
+      "weapon_id": 11401,
+      "weapon_level_current": 80,
+      "weapon_level_target": 90
+    }
+  ],
+  "failures": [],
+  "cookies_expired": false,
+  "schema_version": 1
+}
