@@ -661,6 +661,10 @@ process.stdout.write(JSON.stringify(results));
     assert "teams" in stage1_props and "roster" in stage1_props
     assert ok_res["hasMaxTokens"] is False
     assert "MINIFIED" in ok_res["systemPrompt"]
+    # The prompt says what a required slot is and keeps limited-roster versions as teams.
+    assert "a different carry is a different team" in ok_res["systemPrompt"]
+    assert "every slot that lists substitutes is required=false" in ok_res["systemPrompt"]
+    assert "limited-roster version of an archetype" in ok_res["systemPrompt"]
     assert "Finale of the Deep Galleries" in ok_res["systemPrompt"]
     assert "The Widsith" in ok_res["systemPrompt"]
 
@@ -1467,6 +1471,80 @@ process.stdout.write(JSON.stringify(out));
     for bad_key in ("bad_er_neg", "bad_er_high"):
         assert res[bad_key]["ok"] is False
         assert "must be between 100 and 400" in res[bad_key]["error"]
+
+
+def test_validate_and_normalize_derives_slot_required_from_substitutes(tmp_path: Path) -> None:
+    """Regression: a run marked supports required while listing their substitutes, and gave
+    every carry a stand-in, which pushed auto-pilot onto a different second team.
+
+    The carry is always required with no substitutes; any other slot is required only when
+    it lists none.
+    """
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node.js not installed")
+
+    workflow = json.loads(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    nodes = {n["name"]: n for n in workflow["nodes"]}
+    fixture = json.loads(VALID_FIXTURE.read_text(encoding="utf-8"))
+
+    payload = json.loads(json.dumps(fixture))
+    payload["teams"] = [payload["teams"][0]]
+    slots = payload["teams"][0]["slots"]
+    # As in the fixture: Nahida carries with a stand-in listed, Xingqiu and Kuki Shinobu are
+    # required yet list substitutes. Furina is made optional with nothing to replace her.
+    furina = next(s for s in slots if s["character"] == "Furina")
+    furina.update(required=False, substitutes=[])
+
+    runner_js = """
+const fs = require('fs');
+const data = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+const validateFn = new Function('$input', '$env', '$', data.validateJs);
+const cfg = {
+  defaultVersion: '7.2-2026w50',
+  gameVersion: '7.2',
+  outputPath: '/tmp/meta.json',
+  publishMode: 'local',
+};
+const $ = (name) => {
+  if (name === 'Config / Context') return { first: () => ({ json: cfg }) };
+  if (name === 'Build LLM Prompt') {
+    return { first: () => ({ json: { sources: data.sources } }) };
+  }
+  throw new Error('Missing node: ' + name);
+};
+const warnings = [];
+console.warn = (msg) => warnings.push(String(msg));
+const env = { META_PUBLISH_MODE: 'local' };
+const res = validateFn({ first: () => ({ json: data.payload }) }, env, $);
+process.stdout.write(JSON.stringify({ slots: res[0].json.meta.teams[0].slots, warnings }));
+"""
+    runner_file = tmp_path / "slot_rule_runner.js"
+    data_file = tmp_path / "slot_rule_data.json"
+    runner_file.write_text(runner_js, encoding="utf-8")
+    data_file.write_text(
+        json.dumps(
+            {
+                "validateJs": nodes["Validate & Normalize"]["parameters"]["jsCode"],
+                "sources": fixture["sources"],
+                "payload": payload,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    proc = subprocess.run([node, str(runner_file), str(data_file)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    res = json.loads(proc.stdout)
+
+    got = {s["character"]: (s["required"], s["substitutes"]) for s in res["slots"]}
+    assert got == {
+        "Nahida": (True, []),
+        "Xingqiu": (False, ["Yelan"]),
+        "Furina": (True, []),
+        "Kuki Shinobu": (False, ["Raiden Shogun"]),
+    }
+    assert any("corrected required/substitutes on 4 team slot(s)" in w for w in res["warnings"])
 
 
 def test_stage2_set_name_enum_and_validate_drops_non_ambr_set_options(tmp_path: Path) -> None:
