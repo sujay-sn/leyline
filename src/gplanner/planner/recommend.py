@@ -1139,11 +1139,7 @@ def _build_candidate_team(
         for s in assigned_slots
     )
 
-    usage = team.usage_pct
-    if usage is not None:
-        usage_score = min(math.sqrt(max(usage, 0.0) / 15.0), 1.0) * 14.0
-    else:
-        usage_score = max(0.0, 11.0 - 0.35 * max(team.rank - 1, 0))
+    usage_score = _usage_score(team, meta.teams)
     rank_score = max(0.0, 10.0 - 0.30 * max(team.rank - 1, 0))
     tier_score = (meta_tier_sum / 20.0) * 10.0
     readiness_part = readiness_pct * 0.48
@@ -1186,6 +1182,27 @@ def _build_candidate_team(
             assigned_slots, roster_by_id, meta_by_hoyo_id, filtered_weapons_by_id
         ),
     )
+
+
+def _measured_usage_score(usage_pct: float) -> float:
+    return min(math.sqrt(max(usage_pct, 0.0) / 15.0), 1.0) * 14.0
+
+
+def _usage_score(team: MetaTeam, teams: Sequence[MetaTeam]) -> float:
+    """Points for how much a team is played: from its usage, or from its rank when unknown.
+
+    A team with no usage figure never scores above a measured team ranked ahead of it:
+    "not measured" can't count as more popular than "measured, but rarely played".
+    """
+    if team.usage_pct is not None:
+        return _measured_usage_score(team.usage_pct)
+    by_rank = max(0.0, 11.0 - 0.35 * max(team.rank - 1, 0))
+    ahead = [
+        _measured_usage_score(other.usage_pct)
+        for other in teams
+        if other.usage_pct is not None and other.rank < team.rank
+    ]
+    return min([by_rank, *ahead])
 
 
 def _main_dps_id(cand: _CandidateTeam) -> int | None:

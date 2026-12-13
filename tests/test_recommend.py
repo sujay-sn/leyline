@@ -2438,3 +2438,17 @@ def test_satisfied_team_frees_its_slot_and_keeps_its_characters() -> None:
     by_id = {c.hoyo_id: c for c in plan.characters}
     assert all(by_id[hid].building is False for hid in (9971, 9972, 9973, 9974))
     assert by_id[9975].building is True
+
+
+def test_a_team_without_usage_never_outscores_a_measured_team_ranked_ahead() -> None:
+    from gplanner.planner.recommend import _usage_score
+
+    popular = _team("popular", ("A", "B", "C", "D"), rank=1, usage_pct=6.0)
+    rare = _team("rare", ("E", "F", "G", "H"), rank=12, usage_pct=0.41)
+    unmeasured = _team("unmeasured", ("I", "J", "K", "L"), rank=21, usage_pct=None)
+    teams = (popular, rare, unmeasured)
+    assert _usage_score(unmeasured, teams) <= _usage_score(rare, teams)
+    assert _usage_score(rare, teams) < _usage_score(popular, teams)
+    # With no measured team ahead, rank alone decides, as before.
+    alone = _team("alone", ("A", "B", "C", "D"), rank=3, usage_pct=None)
+    assert _usage_score(alone, (alone,)) == pytest.approx(11.0 - 0.35 * 2)
