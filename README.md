@@ -175,14 +175,16 @@ Both run in the same local n8n (Docker Compose). Setup, the LLM settings and wha
 </details>
 
 <details>
-<summary><b>A daily run on Windows</b></summary>
+<summary><b>The collector on Windows</b></summary>
 <br/>
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\schedule_windows.ps1
+powershell -ExecutionPolicy Bypass -File tools\schedule_windows.ps1 -Collect
 ```
 
-This registers a Task Scheduler task at 4:10 PM local time, after the server reset all year. `-At` picks another time and `-Unregister` removes it. Each run appends to `logs/run.log`.
+This registers a Task Scheduler task that runs `gplanner collect --auto` every 5 minutes, with no console window and only while you're logged on. Most checks just ask the app whether you pressed Refresh. It reads HoYoLAB once a server day and for a Refresh, at most once every 15 minutes and 6 times a day, backs off after failures, and stops after refused cookies until `.env` is saved again. The planner on the VM makes the plan; this PC makes the Notion copy. Each collection appends to `logs/collect.log`, and `-Unregister` removes the task.
+
+Without `-Collect`, the script registers the all-local `gplanner run` instead, once a day at 4:10 PM local time (after the server reset all year; `-At` picks another time), logging to `logs/run.log`. Use one or the other.
 </details>
 
 ### Tests
