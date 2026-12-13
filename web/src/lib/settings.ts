@@ -12,11 +12,11 @@ import type {
 } from "../types/snapshot.ts";
 
 /*
- * Settings live in D1 and `gplanner run` reads them, but the Worker can't re-plan,
- * so a saved change shows up from the next run.
+ * Settings live in D1 and the planner reads them. Saving never re-plans by itself:
+ * Re-plan lights up, and the change shows in the next plan.
  */
 export function settingsTakeEffectNote(): string {
-  return "Saved. The plan picks this up on your next gplanner run.";
+  return "Saved. Press Re-plan to see it in today's plan.";
 }
 
 export const EMPTY_USER_SETTINGS: UserSettings = {

@@ -396,6 +396,36 @@ select {
   margin-block-end: var(--s-4);
 }
 
+/* Re-plan and Refresh from HoYoLAB, above every page. */
+.plan-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--s-2) var(--s-3);
+  margin-block-end: var(--s-4);
+  padding: 0.55rem 0.6rem 0.55rem 1.1rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-card);
+  background: var(--ink-1);
+}
+
+.plan-bar.is-warn {
+  border-color: rgb(233 196 125 / 0.35);
+  background: rgb(233 196 125 / 0.09);
+}
+
+.plan-bar-line {
+  margin: 0;
+  flex: 1 1 16rem;
+}
+
+.plan-bar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+}
+
 .signed-out p {
   margin: 0;
 }
